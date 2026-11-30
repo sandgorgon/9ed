@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.1 - 2026-11-29
+
+- Fixed (in `tui`): arrow and other escape-sequence keys no longer
+  risk arriving as `Esc` plus stray characters when the terminal splits
+  them across two reads, which is common behind Windows ConPTY (WSL
+  under Windows Terminal). In Edit mode that `Esc` dropped you back to
+  Nav. Terminal capability probing at startup works now too.
+- Fixed (in `tui`): with soft wrap on, the line-number gutter no longer
+  widens early (e.g. to three digits while only lines below 100 are on
+  screen) and reflows the view as the cursor moves. Requires `tui`
+  v0.14.0.
+
 ## 0.13.0 - 2026-11-15
 
 - Edit mode can soft-wrap long lines at word boundaries instead of
