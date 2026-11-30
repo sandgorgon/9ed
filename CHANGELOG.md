@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.2 - 2026-11-30
+
+- Fixed (in `9sh`): kyu highlighting no longer colours part of a
+  path-form command name as a path (the `/build/app` of
+  `%./build/app`); the whole name is left unstyled, like `%ls`.
+  Requires `9sh` v0.16.1.
+
 ## 0.13.1 - 2026-11-29
 
 - Fixed (in `tui`): arrow and other escape-sequence keys no longer
