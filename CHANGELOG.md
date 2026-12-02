@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.3 - 2026-12-01
+
+- Fixed (in `tui`): colors now work under WSL in Windows Terminal.
+  Before, the terminal dropped every truecolor change, so syntax
+  highlighting and the mode and status bars could show stale or
+  missing colors. Requires `tui` v0.14.1 (and `9sh` v0.16.2, which
+  carries the same upgrade).
+
 ## 0.13.2 - 2026-11-30
 
 - Fixed (in `9sh`): kyu highlighting no longer colours part of a
