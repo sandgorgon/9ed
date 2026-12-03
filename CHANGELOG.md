@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.4 - 2026-12-03
+
+- Upgrades `tui` to v0.14.2, whose terminal emulator now resets its
+  scroll region on a resize. 9ed doesn't host a terminal emulator, so
+  nothing changes in 9ed itself; this keeps it on the same `tui` as
+  9mux v0.3.1 and 9sh v0.21.1.
+
 ## 0.13.3 - 2026-12-01
 
 - Fixed (in `tui`): colors now work under WSL in Windows Terminal.
