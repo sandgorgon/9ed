@@ -28,8 +28,8 @@ const ellipsis = "…"
 // have no margins, so the list spans the full width).
 const navListChrome = 2
 
-// resizeMsg carries the terminal's new column count after a SIGWINCH.
-type resizeMsg struct{ cols int }
+// resizeMsg carries the terminal's new size after a SIGWINCH.
+type resizeMsg struct{ cols, rows int }
 
 // waitForResize turns one resize notification into a resizeMsg — the
 // same block-on-a-channel Cmd shape as waitForP9Write/waitForP9Goto, and
@@ -40,18 +40,20 @@ func waitForResize(resizes <-chan struct{}) tui.Cmd {
 		if _, ok := <-resizes; !ok {
 			return nil
 		}
-		return resizeMsg{cols: terminalCols()}
+		cols, rows := terminalSize()
+		return resizeMsg{cols: cols, rows: rows}
 	}
 }
 
-// terminalCols reports stdout's current width, or 0 (meaning "unknown,
-// don't truncate") if it can't be determined.
-func terminalCols() int {
+// terminalSize reports stdout's current width and height, or 0s
+// (meaning "unknown": rows aren't truncated, and the document view
+// doesn't know its page size) if they can't be determined.
+func terminalSize() (cols, rows int) {
 	size, err := term.GetSize(os.Stdout)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	return size.Cols
+	return size.Cols, size.Rows
 }
 
 // displayWidth measures s in terminal columns using tui's own

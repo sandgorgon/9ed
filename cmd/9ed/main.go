@@ -71,14 +71,16 @@ through that session's namespace instead of raw OS calls, honoring
 any rebind the user has set up at /local ($_9SH_UNIX_SOCK; falls back
 to plain file I/O automatically outside 9sh, or if the dial fails).
 
-Nav mode:
-  j/k, ↑/↓     move
+Nav mode (every card in full, one after another; 'v' for a
+one-row-per-card outline instead):
+  j/k, ↑/↓     previous / next card
   gg / G       first / last card
   {n}G         goto line n
-  PgUp/PgDn    page up/down
+  PgUp/PgDn    scroll a page (outline: move a page of cards)
   /            search titles and bodies (regexp); ^r for replace
   click        select and edit the clicked card
   wheel        scroll up/down
+  v            switch between document and outline view
   enter        edit current card
   n            edit current card's note
   f            toggle 'todo' flag on current card
@@ -92,7 +94,7 @@ Nav mode:
   l            list links in current card; enter to follow
   ^o           back to the file a link was followed from
   t            toggle light/dark theme
-  w            toggle line wrap in Edit mode
+  w            toggle line wrap
   ^s           save
   q, ^q        quit
 
@@ -229,7 +231,7 @@ func run() int {
 	resizeWatcher := term.NewWatcher()
 	defer resizeWatcher.Stop()
 	m.resizes = resizeWatcher.Resize()
-	m.width = terminalCols()
+	m.width, m.height = terminalSize()
 	if hasLine {
 		m.goToLine(targetLine)
 	}
@@ -528,7 +530,17 @@ type model struct {
 	// (see navrow.go's waitForResize) so navView can fit each row to it.
 	// 0 means unknown — rows are then left whole, as in tests.
 	width   int
+	height  int
 	resizes <-chan struct{}
+
+	// outline is whether Nav shows the one-row-per-card outline (a
+	// List) instead of the default document view (see docview.go);
+	// toggled by 'v'. docTop is the document view's scroll position, in
+	// rows; docCursor is m.cursor as of docTop's last sync, so a cursor
+	// move can be told apart from a scroll (see docTopFor).
+	outline   bool
+	docTop    int
+	docCursor int
 
 	// softWrap is whether Edit mode word-wraps long lines rather than
 	// scrolling them sideways (tui's TextAreaOptions.SoftWrap). Starts
@@ -550,7 +562,7 @@ func softWrapDefault(seg deck.Segmenter) bool {
 }
 
 // toggleSoftWrap flips Edit mode's soft wrap and says so on the status
-// line, since in Nav mode nothing on screen changes yet.
+// line, since in the Nav outline nothing on screen changes.
 func (m *model) toggleSoftWrap() {
 	m.softWrap = !m.softWrap
 	if m.softWrap {
@@ -827,12 +839,20 @@ type toggleFlagMsg struct{ flag string }
 // model.revertCard.
 type revertMsg struct{}
 
+// docMode is whether Nav is showing the document view rather than the
+// outline — which search always uses (see docview.go).
+func (m *model) docMode() bool { return !m.outline && !m.searching }
+
 func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
+	defer m.syncDocScroll()
 	switch v := msg.(type) {
 	case navMsg:
 		switch v {
 		case navUp:
 			m.cancelPendingNav()
+			if m.docMode() && m.docUp() {
+				break
+			}
 			if m.cursor > 0 {
 				m.cursor--
 			}
@@ -877,11 +897,23 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			m.cursor = max(len(m.cards)-1, 0)
 		case navPageUp:
 			m.cancelPendingNav()
+			if m.docMode() {
+				m.docScroll(-m.docPage())
+				break
+			}
 			m.cursor = max(m.cursor-navPageSize, 0)
 		case navPageDown:
 			m.cancelPendingNav()
+			if m.docMode() {
+				m.docScroll(m.docPage())
+				break
+			}
 			m.cursor = min(m.cursor+navPageSize, max(len(m.cards)-1, 0))
 		}
+
+	case docScrollMsg:
+		m.cancelPendingNav()
+		m.docScroll(v.delta)
 
 	case helpMsg:
 		last := len(helpLines()) - 1
@@ -1120,7 +1152,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		return m, waitForP9Write(m.writes)
 
 	case resizeMsg:
-		m.width = v.cols
+		m.width, m.height = v.cols, v.rows
 		return m, waitForResize(m.resizes)
 
 	case p9GotoMsg:
@@ -1470,6 +1502,11 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			m.toggleSoftWrap()
 			return m, nil
 		}
+		if v.Rune == 'v' {
+			m.outline = !m.outline
+			m.docCursor = -1 // back in the document view, start at the current card
+			return m, nil
+		}
 		if v.Rune == 'q' {
 			return m, m.tryQuit()
 		}
@@ -1517,6 +1554,9 @@ func (m *model) View() tui.Node {
 }
 
 func (m *model) navView() tui.Node {
+	if m.docMode() {
+		return m.docView()
+	}
 	indices := make([]int, len(m.cards))
 	for i := range indices {
 		indices[i] = i
@@ -1569,7 +1609,10 @@ func (m *model) navStatusText(cursorTruncated bool) string {
 	if cursorTruncated {
 		return head + m.cards[m.cursor].Title
 	}
-	return head + "j/k: move   gg/G: first/last   PgUp/PgDn: page   {n}G: goto line   /: search   enter: edit   n: note   f/r: flag   u: revert   o/O: insert   b: buffers   ^s: save   t: theme   w: wrap   q: quit"
+	if m.docMode() {
+		return head + "j/k: card   PgUp/PgDn: scroll   v: outline   gg/G: first/last   {n}G: goto line   /: search   enter: edit   n: note   f/r: flag   u: revert   o/O: insert   b: buffers   ^s: save   t: theme   w: wrap   q: quit"
+	}
+	return head + "j/k: move   gg/G: first/last   PgUp/PgDn: page   v: document   {n}G: goto line   /: search   enter: edit   n: note   f/r: flag   u: revert   o/O: insert   b: buffers   ^s: save   t: theme   w: wrap   q: quit"
 }
 
 // Glyphs for Nav mode's list line — single-width in any monospace
@@ -1813,10 +1856,12 @@ var helpSections = []helpSection{
 		{"^q", "quit"},
 	}},
 	{"NAV (default view)", [][2]string{
-		{"j/k, up/down", "move"},
+		{"j/k, up/down", "previous / next card"},
 		{"gg / G", "first / last card"},
 		{"{n}G", "go to line n"},
-		{"PgUp/PgDn", "page up/down"},
+		{"PgUp/PgDn", "scroll a page (outline: move a page of cards)"},
+		{"wheel", "scroll (outline: move)"},
+		{"v", "switch between document and outline view"},
 		{"enter", "edit card"},
 		{"o / O", "insert card below / above"},
 		{"n", "edit note"},
@@ -1831,7 +1876,7 @@ var helpSections = []helpSection{
 		{"l", "links in this card"},
 		{"^o", "back to previous file (after a link)"},
 		{"t", "toggle theme"},
-		{"w", "toggle line wrap in edit mode"},
+		{"w", "toggle line wrap"},
 		{"q", "quit"},
 		{"?", "toggle this help"},
 	}},
