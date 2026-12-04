@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.5 - 2026-12-03
+
+- Every view now fills the whole terminal pane. Before, a one-cell
+  margin on all sides left the first and last rows and the outer
+  columns blank, so the status bar sat one row above the bottom of the
+  pane (most visible inside 9mux). Nav rows gain the two freed
+  columns.
+
 ## 0.13.4 - 2026-12-03
 
 - Upgrades `tui` to v0.14.2, whose terminal emulator now resets its
