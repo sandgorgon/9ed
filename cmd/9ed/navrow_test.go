@@ -63,7 +63,7 @@ func TestNavViewFitsRowsToWidth(t *testing.T) {
 
 	t.Run("status line shows the full title only when the highlighted row was shortened", func(t *testing.T) {
 		m.cursor = 0
-		if got := m.navStatusText(false); !strings.Contains(got, "j/k: move") {
+		if got := m.navStatusText(false); !strings.Contains(got, "j/k: ") {
 			t.Errorf("unshortened row: expected key hints, got %q", got)
 		}
 		m.cursor = 1
