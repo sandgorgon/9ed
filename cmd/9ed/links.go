@@ -505,5 +505,5 @@ func (m *model) linkPickerView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), list),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }

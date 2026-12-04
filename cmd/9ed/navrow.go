@@ -24,9 +24,9 @@ import (
 const ellipsis = "…"
 
 // navListChrome is how many columns of the terminal width a Nav row
-// can't use: navView's Box Margin(1) on each side, plus List's own
-// two-column "> "/". " cursor marker.
-const navListChrome = 2 + 2
+// can't use: List's own two-column "> "/". " cursor marker (the views
+// have no margins, so the list spans the full width).
+const navListChrome = 2
 
 // resizeMsg carries the terminal's new column count after a SIGWINCH.
 type resizeMsg struct{ cols int }

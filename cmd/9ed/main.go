@@ -1492,7 +1492,7 @@ func (m *model) confirmQuitView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), tui.Box(layout.Vertical)),
 		tui.Child(layout.Length(1), m.statusBarNode(msg, m.theme.ChromeText())),
-	).Margin(1)
+	)
 }
 
 func (m *model) View() tui.Node {
@@ -1556,7 +1556,7 @@ func (m *model) navView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), list),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }
 
 // navStatusText is Nav mode's status line before statusLine's notice/
@@ -1754,7 +1754,7 @@ func (m *model) editView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), textarea),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }
 
 // noteView renders the current card's .9an note full-screen, in place
@@ -1788,7 +1788,7 @@ func (m *model) noteView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), textarea),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }
 
 // helpSection is one grouped block of the '?' help screen's content —
@@ -1944,7 +1944,7 @@ func (m *model) helpView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), list),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }
 
 // helpEvent is helpView's List onEvent — read-only content, so unlike
