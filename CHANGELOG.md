@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.0 - 2026-12-03
+
+- Nav mode now shows the whole file card by card: each card's full
+  text under a one-line header with its kind, title and badges. `j`/`k`
+  move to the next/previous card and bring its header to the top of the
+  screen; `PgUp`/`PgDn` and the mouse wheel scroll instead, which is how
+  you read a card taller than the screen. The card at the top becomes
+  current, and its header stays pinned while you're partway through it;
+  `k` from there goes back to that card's start first.
+- `v` switches between that document view and the old one-row-per-card
+  outline. Search still uses the outline while you type.
+- Tabs are drawn to 4-column tab stops, in the document view and in
+  Edit and Note mode, instead of one column wide. Requires `tui`
+  v0.15.0.
+
 ## 0.13.5 - 2026-12-03
 
 - Every view now fills the whole terminal pane. Before, a one-cell
