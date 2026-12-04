@@ -160,7 +160,7 @@ func (m *model) replaceView() tui.Node {
 		return tui.Box(layout.Vertical,
 			tui.Child(layout.Fill(1), tui.Box(layout.Vertical)),
 			tui.Child(layout.Length(1), m.statusBarNode(summary, theme.ChromeText())),
-		).Margin(1)
+		)
 	}
 
 	card := m.cards[m.cursor]
@@ -180,5 +180,5 @@ func (m *model) replaceView() tui.Node {
 		tui.Child(layout.Length(1), header),
 		tui.Child(layout.Fill(1), line),
 		tui.Child(layout.Length(1), prompt),
-	).Margin(1)
+	)
 }

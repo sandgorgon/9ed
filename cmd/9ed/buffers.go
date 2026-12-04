@@ -275,7 +275,7 @@ func (m *model) pickerView() tui.Node {
 			tui.Child(layout.Length(1), header),
 			tui.Child(layout.Fill(1), tui.Box(layout.Vertical)),
 			tui.Child(layout.Length(1), help),
-		).Margin(1)
+		)
 	}
 
 	titles := make([]string, len(m.bufferList))
@@ -299,5 +299,5 @@ func (m *model) pickerView() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), list),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }
