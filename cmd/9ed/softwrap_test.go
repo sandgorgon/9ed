@@ -111,11 +111,10 @@ func TestEditViewSoftWrap(t *testing.T) {
 		return tui.NewApp(m, 40, 10).Buffer().String()
 	}
 
-	// 40 columns, less the 1-column margins and the "N " gutter: the
-	// line breaks after "line", and its continuation rows carry no
-	// line number.
+	// 40 columns, less the "N " gutter: the line breaks after "that",
+	// and its continuation rows carry no line number.
 	got := render(true)
-	for _, want := range []string{"3 This paragraph is one long line", "  that is much wider than the narrow", "  test terminal."} {
+	for _, want := range []string{"3 This paragraph is one long line that", "  is much wider than the narrow test", "  terminal."} {
 		if !strings.Contains(got, want) {
 			t.Errorf("wrapped: missing row %q, got:\n%s", want, got)
 		}

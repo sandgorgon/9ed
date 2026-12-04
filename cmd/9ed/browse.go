@@ -206,7 +206,7 @@ func (m *browseModel) View() tui.Node {
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), list),
 		tui.Child(layout.Length(1), help),
-	).Margin(1)
+	)
 }
 
 // runBrowse runs the directory browser rooted at root (a bare `9ed`
