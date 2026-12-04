@@ -138,7 +138,9 @@ func wrapDocLine(line []rune, width int) [][2]int {
 	return append(segs, [2]int{start, len(line)})
 }
 
-// docTabWidth is the document view's tab stop interval.
+// docTabWidth is the tab stop interval everywhere 9ed shows text: the
+// document view, and Edit/Note mode's TextArea (its TabWidth), so a
+// card's indentation doesn't shift on opening it.
 const docTabWidth = 4
 
 // docCols is how many columns r takes when it starts at column col of

@@ -1770,6 +1770,7 @@ func (m *model) editView() tui.Node {
 		ReleaseKey: input.KeyEvent{Key: input.KeyEsc, Mod: input.ModCtrl},
 		Frameless:  true,
 		SoftWrap:   m.softWrap,
+		TabWidth:   docTabWidth,
 	}).Key(editKey{card.Span, m.jumpGen})
 	// Keyed by the card's own Span, not m.cursor — TextArea's Value is
 	// only applied at mount (tui's reconciler otherwise matches by tree
@@ -1824,6 +1825,7 @@ func (m *model) noteView() tui.Node {
 		// Notes are always Markdown prose, whatever the file is, so
 		// they always wrap rather than following m.softWrap.
 		SoftWrap: true,
+		TabWidth: docTabWidth,
 	}).Key(card.Span)
 
 	help := m.statusBarNode(m.statusLine(fmt.Sprintf("Note for: %s%s  —  esc: back   ^s: save", card.Title, m.dirtyMark())), m.helpStyle())
