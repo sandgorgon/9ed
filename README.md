@@ -13,7 +13,7 @@ modules in the same family, [`9vcs`](https://github.com/sandgorgon/9vcs) and
 [`9auth`](https://github.com/sandgorgon/9auth), are deliberately *not*
 dependencies — see [Why no `9auth`](#why-no-9auth) below.
 
-Status (`v0.13.5`): M0–M12 implemented —
+Status (`v0.14.0`): M0–M12 implemented —
 deck segmentation for all six target languages (Markdown, Go, Bash,
 C/C++, Haskell, `kyu`, plus a plain-text fallback for anything else),
 Nav/Edit mode shell with `o`/`O` card insertion, `gg`/`G`/`PgUp`/`PgDn`/
@@ -76,13 +76,20 @@ go build -o 9ed ./cmd/9ed
 
 opens `main.go` decomposed into **cards** — a Go func, a Markdown
 heading, a `kyu` top-level statement, and so on, depending on the
-file's language. You land in **Nav mode**: a scrollable list of the
-file's cards, one line each. This is the view you spend most of your
-time in — think of it as one level up from a plain text editor, where
-you move between meaningful chunks of the file instead of individual
-lines.
+file's language. You land in **Nav mode**, which shows the whole file
+card by card: each card's full text under a one-line header naming its
+kind and title. This is the view you spend most of your time in —
+think of it as one level up from a plain text editor, where you move
+between meaningful chunks of the file instead of individual lines.
 
-- `j`/`k` (or the arrow keys) move the highlighted card up/down.
+- `j`/`k` (or the arrow keys) move to the next/previous card, bringing
+  its header to the top of the screen.
+- `PgUp`/`PgDn` and the mouse wheel scroll instead — how you read a
+  card taller than the screen. The current card is whichever one is at
+  the top, and its header stays pinned there while you're partway
+  through it; `k` from there goes back to that card's start first.
+- `v` switches to the **outline**: just the cards' headers, one row
+  each, for an overview of a long file. `v` again switches back.
 - `gg` jumps to the first card, `G` to the last; typing digits first
   (e.g. `12G`) jumps to line 12 directly, not card 12 — handy for
   landing exactly where a compiler error or `grep` match points.
@@ -125,10 +132,11 @@ even installed it, or searching this page.
 
 | Key | Action |
 |---|---|
-| `j`/`k`, `↑`/`↓` | Move |
+| `j`/`k`, `↑`/`↓` | Previous / next card |
 | `gg` / `G` | First / last card |
 | `{n}G` | Go to line `n` |
-| `PgUp`/`PgDn` | Page up/down |
+| `PgUp`/`PgDn` | Scroll a page (outline: move a page of cards) |
+| `v` | Switch between the document and outline views |
 | `Enter` | Edit the highlighted card |
 | `o` / `O` | Insert a new card below / above |
 | `n` | Edit the card's note |
@@ -260,8 +268,8 @@ the following rows at word boundaries, or left on one row that
 **scrolls sideways** as the cursor moves along it. Wrapping is on by
 default for Markdown and plain-text files and off for code (Go, Bash,
 C/C++, Haskell, `kyu`), where a wrapped line reads like two statements.
-`w` in Nav mode or `Ctrl+W` in Edit mode toggles it for the rest of
-the session; opening another file through a link goes back to that
+Nav mode's document view follows the same setting. `w` in Nav mode or
+`Ctrl+W` in Edit mode toggles it for the rest of the session; opening another file through a link goes back to that
 file type's default. Card notes always wrap.
 
 Wrapping only changes how a line is shown — the file itself never
@@ -270,9 +278,9 @@ screen row, `Home`/`End` still go to the start/end of the whole line,
 and the line-number gutter shows each line's number on its first row
 only.
 
-Nav mode's card list never wraps: each card stays one row, with a long
-title shortened (`…`) so its badges stay visible, and the highlighted
-card's full title shown on the status line.
+Card headers — and the outline's rows — never wrap: a long title is
+shortened (`…`) so its badges stay visible, and the current card's full
+title is shown on the status line.
 
 ## Namespace-aware file I/O
 
@@ -322,7 +330,7 @@ source itself:
 - **Two fixed badges**, `todo` and `needs-review` — press `f`/`r` from
   Nav mode to toggle them directly, no picker UI.
 
-Nav mode's list line also shows two badges 9ed computes on its own:
+Nav mode's card headers also show two badges 9ed computes on its own:
 `✎` when a card has a note, and `↩ N` when N other cards mention that
 card's name — a lexical, not semantic, cross-reference scan (only
 `GoSegmenter` has a real parser; the others use structural heuristics),
@@ -443,10 +451,10 @@ single fine-grained undo step.
 
 ## Mouse support
 
-Nav mode's card list also accepts a left click to select and open a
-card — the mouse equivalent of moving the cursor there with `j`/`k`
-then pressing `Enter` — and the wheel to scroll, one card per tick,
-the same granularity as `j`/`k`. 9ed enables SGR mouse reporting
+Nav mode also accepts a left click to select and open a card — the
+mouse equivalent of moving the cursor there with `j`/`k` then pressing
+`Enter` — and the wheel to scroll: three rows per tick in the document
+view, one card per tick in the outline. 9ed enables SGR mouse reporting
 around its own `tui.App.Run` for this, since `tui` leaves that off by
 default (not every app wants click-to-focus). In Edit mode, a click
 places the cursor and a drag selects text (`tui`'s own `TextArea`
