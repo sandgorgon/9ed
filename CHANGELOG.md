@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.1 - 2026-12-04
+
+- Upgrades `tui` to v0.16.0, which lets an embedded terminal report its
+  program's window title and clipboard copies. 9ed doesn't embed a
+  terminal, so nothing changes in 9ed itself; this keeps it on the same
+  `tui` as 9sh and 9mux.
+
 ## 0.14.0 - 2026-12-03
 
 - Nav mode now shows the whole file card by card: each card's full
