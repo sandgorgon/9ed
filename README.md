@@ -37,8 +37,9 @@ mode (see [Mouse support](#mouse-support) below), atomic save, a runtime
 light/dark theme toggle (`t`), soft line wrap in Edit mode (`w`/`Ctrl+W`,
 see [Line wrapping](#line-wrapping) below), a 9P server
 surface for a running buffer with a writable `/cards/<n>/body` and
-`/goto`, namespace-aware open/save with support for opening a
-nonexistent path to create a new file (see
+`/goto`, namespace-aware open/save (relative paths from the working
+directory, absolute ones through 9sh's namespace when it has them) with
+support for opening a nonexistent path to create a new file (see
 [Namespace-aware file I/O](#namespace-aware-file-io) below), and card
 annotations — markdown notes plus `todo`/`needs-review` badges (see
 [Card annotations](#card-annotations) below). `9auth` is deliberately

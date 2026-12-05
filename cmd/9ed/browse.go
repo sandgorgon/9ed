@@ -33,8 +33,8 @@ import (
 	"github.com/sandgorgon/tui/widget"
 )
 
-// dirEntry is listDir's uniform result, whether it came from 9sh's
-// namespace (nsListDir, see nsopen.go) or plain os.ReadDir.
+// dirEntry is one entry of a fileSystem's ReadDir (see fsys.go), the
+// same shape from 9sh's namespace or the OS.
 type dirEntry struct {
 	name  string
 	isDir bool

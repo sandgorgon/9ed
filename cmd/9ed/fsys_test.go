@@ -3,11 +3,40 @@ package main
 import (
 	"errors"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sandgorgon/9p/examples/dirfs"
+	"github.com/sandgorgon/9p/server"
 )
+
+// startTestNamespace serves a dirfs rooted at parent over a Unix socket
+// (standing in for 9sh's namespace socket — see fsys.go's file comment)
+// and sets $_9SH_UNIX_SOCK to it for the duration of the test. parent
+// must already contain a "local" subdirectory: production 9sh binds its
+// own cwd at /local (see 9sh's cmd/9sh/main.go bootstrap), so a
+// dirfs-rooted-one-level-up-with-a-"local"-child reproduces exactly that
+// layout without depending on 9sh's own ns package.
+func startTestNamespace(t *testing.T, parent string) {
+	t.Helper()
+	fs, err := dirfs.New(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock := filepath.Join(t.TempDir(), "9sh.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &server.Server{FS: fs}
+	go srv.Serve(l)
+	t.Cleanup(func() { l.Close() })
+	t.Setenv(nsSockEnv, sock)
+}
 
 // TestFileSystemConformance runs the same operations against both
 // backends: each answers every question the same way.
@@ -71,6 +100,14 @@ func TestFileSystemConformance(t *testing.T) {
 			if isDir, ok := found["sub"]; !ok || !isDir {
 				t.Errorf("ReadDir: sub missing or not a directory: %v", found)
 			}
+			// The write's temp file is renamed into place, never left behind.
+			if des, err := os.ReadDir(local); err == nil {
+				for _, de := range des {
+					if strings.HasPrefix(de.Name(), ".9ed-") {
+						t.Errorf("stray temp file %s after WriteFile", de.Name())
+					}
+				}
+			}
 			if err := b.fsys.Remove(file); err != nil {
 				t.Fatalf("Remove: %v", err)
 			}
@@ -112,5 +149,15 @@ func TestNamespaceUnavailable(t *testing.T) {
 	}
 	if _, err := namespace.Stat("/local"); !errors.Is(err, errNoNamespace) {
 		t.Fatalf("Stat error = %v, want errNoNamespace", err)
+	}
+}
+
+// TestNamespaceRootIsNotAFile: writing "/" in the namespace is refused,
+// not attempted as a file at the root.
+func TestNamespaceRootIsNotAFile(t *testing.T) {
+	parent := t.TempDir()
+	startTestNamespace(t, parent)
+	if err := namespace.WriteFile("/", []byte("x")); err == nil {
+		t.Error("WriteFile(\"/\") succeeded, want an error")
 	}
 }

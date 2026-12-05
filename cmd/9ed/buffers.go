@@ -90,10 +90,10 @@ func discoverBuffers(selfPID int) []discoveredBuffer {
 }
 
 // dialBuffer connects directly to another 9ed buffer's own 9P server —
-// a different target than nsopen.go's dialNamespace, which dials 9sh's
-// namespace instead; the two are conceptually distinct (one buffer's
-// whole filesystem root vs. a path within 9sh's /local), so this is its
-// own small dial rather than a forced shared abstraction.
+// a different target than nsFS (fsys.go), which holds a connection to
+// 9sh's namespace; the two are conceptually distinct (one buffer's
+// whole filesystem root vs. paths within 9sh's namespace), so this is
+// its own small dial rather than a forced shared abstraction.
 func dialBuffer(pid int) (*client.Client, *client.Fid, error) {
 	sock := filepath.Join(runtimeDir(), strconv.Itoa(pid)+".sock")
 	c, err := client.Dial("unix", sock)

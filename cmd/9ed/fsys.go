@@ -1,12 +1,21 @@
-// File access, in one place: a fileSystem is either osFS, the real
-// filesystem, or nsFS, 9sh's namespace (see nsopen.go). Both answer
-// every question the same way: the same errors for a missing file or a
-// directory, the same atomic write, the same "already gone" removal.
+// File access, in one place: every file 9ed opens, saves, lists or
+// checks for — the file being edited, its .9an notes, a link's target,
+// a directory in the browser — goes through a fileSystem: osFS, the
+// real filesystem, or nsFS, 9sh's namespace. Both answer every question
+// the same way: the same errors for a missing file or a directory, the
+// same atomic write, the same "already gone" removal.
+//
+// 9sh doesn't project its namespace onto the OS filesystem for the
+// jobs it spawns (it's a purely in-process 9P construct), so there's
+// no ambient way in. When 9sh is started with -listen-unix, it exports
+// the socket path as $_9SH_UNIX_SOCK to every job (mirroring
+// SSH_AUTH_SOCK's discovery pattern — see 9sh's cmd/9sh/main.go), and
+// nsFS dials that.
 //
 // Paths given to nsFS are absolute namespace paths ("/local/foo.go",
 // "/p/x"); paths given to osFS are OS paths. Which one a path belongs
-// to is decided by the caller (see nsopen.go), never by trying one and
-// falling back to the other here.
+// to is decided once, by paths.go, never by trying one and falling
+// back to the other here.
 
 package main
 
@@ -18,6 +27,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -93,6 +103,83 @@ func (osFS) Remove(path string) error {
 		return err
 	}
 	return nil
+}
+
+// atomicWriteOS writes data to path by writing a temp file in the same
+// directory (so the final rename is atomic — same filesystem) and
+// renaming it into place, rather than truncating path directly: a
+// crash or a full disk mid-write never leaves path partially
+// overwritten. The temp file's permissions are set to match path's
+// existing mode (falling back to 0644 for a brand-new file) so Save
+// never silently strips e.g. an executable bit. No incremental writes
+// ever happen outside this function — every save to disk is exactly
+// one of these calls (via osFS.WriteFile), matching the "no
+// incremental disk writes" design decision.
+//
+// A symlink is followed first (see followSymlinks): the rename has to
+// land on the file the link points to, or it would replace the link
+// itself with a regular file and leave the real file unchanged.
+func atomicWriteOS(path string, data []byte) error {
+	path, err := followSymlinks(path)
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".9ed-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath) // no-op once the rename below succeeds
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
+}
+
+// maxSymlinkHops bounds followSymlinks, the same limit Linux's own path
+// resolution uses (ELOOP after 40), so a link cycle is an error rather
+// than a hang.
+const maxSymlinkHops = 40
+
+// followSymlinks returns the path a chain of symlinks at path ends at.
+// Unlike filepath.EvalSymlinks, the final target doesn't have to exist:
+// saving through a dangling link creates the file it names. Only the
+// last component is followed hop by hop; a symlinked directory earlier
+// in the path needs no help, since the rename goes through it anyway.
+func followSymlinks(path string) (string, error) {
+	for range maxSymlinkHops {
+		fi, err := os.Lstat(path)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			return path, nil // a regular file, or nothing there yet
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return "", &os.PathError{Op: "save", Path: path, Err: syscall.ELOOP}
 }
 
 // errNoNamespace reports that no 9sh namespace could be reached: no
@@ -240,7 +327,7 @@ func (n *nsFS) ReadFile(path string) ([]byte, error) {
 		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("nsopen: %w", err)
+		return nil, fmt.Errorf("namespace: %w", err)
 	}
 	return data, nil
 }
@@ -279,7 +366,7 @@ func (n *nsFS) ReadDir(path string) ([]dirEntry, error) {
 func (n *nsFS) WriteFile(path string, data []byte) error {
 	elems := splitElems(path)
 	if len(elems) == 0 {
-		return fmt.Errorf("nsopen: %s: not a file", path)
+		return fmt.Errorf("namespace: %s: not a file", path)
 	}
 	dir, name := elems[:len(elems)-1], elems[len(elems)-1]
 	err := n.do(func(root *client.Fid) error {
@@ -318,7 +405,7 @@ func (n *nsFS) WriteFile(path string, data []byte) error {
 		return tmp.Close()
 	})
 	if err != nil {
-		return fmt.Errorf("nsopen: %s: %w", path, err)
+		return fmt.Errorf("namespace: %s: %w", path, err)
 	}
 	return nil
 }
@@ -335,7 +422,23 @@ func (n *nsFS) Remove(path string) error {
 		return nil // nothing there to remove
 	}
 	if err != nil {
-		return fmt.Errorf("nsopen: %s: %w", path, err)
+		return fmt.Errorf("namespace: %s: %w", path, err)
 	}
 	return nil
+}
+
+// nsSockEnv names the environment variable 9sh exports when started
+// with -listen-unix. See 9sh's cmd/9sh/main.go bootstrap.
+const nsSockEnv = "_9SH_UNIX_SOCK"
+
+// splitElems splits a namespace path into the names to Walk from the
+// namespace root, after filepath.Clean, so "/p/./x" and "/p/x" walk
+// identically. "/" (or ".") yields nil: the root itself.
+func splitElems(path string) []string {
+	clean := filepath.ToSlash(filepath.Clean(path))
+	trimmed := strings.Trim(clean, "/")
+	if trimmed == "" || trimmed == "." {
+		return nil
+	}
+	return strings.Split(trimmed, "/")
 }

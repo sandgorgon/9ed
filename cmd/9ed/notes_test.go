@@ -188,7 +188,7 @@ func TestNoteEditingKeyEventOtherThanEscIsSwallowed(t *testing.T) {
 }
 
 // TestSaveCmdWritesSidecarOnlyWhenANoteChanged exercises saveCmd's real
-// disk I/O (via atomicWrite), not just reassemble — the sidecar-writing
+// disk I/O (through the file's fileSystem), not just reassemble — the sidecar-writing
 // half is new behavior with no prior test coverage of the file-writing
 // path at all.
 func TestSaveCmdWritesSidecarOnlyWhenANoteChanged(t *testing.T) {

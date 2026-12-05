@@ -11,8 +11,9 @@
 //
 // Every running buffer also serves its own state over 9P (see fs9p.go) —
 // a Unix-domain-socket server scriptable from kyu or any shell — and,
-// under a 9sh session started with -listen-unix, opens and saves through
-// that session's namespace instead of raw OS calls (see nsopen.go).
+// under a 9sh session started with -listen-unix, can open and save
+// files in that session's namespace (see paths.go for which paths go
+// there, and fsys.go for how).
 package main
 
 import (
@@ -67,10 +68,11 @@ running 9ed can also be jumped to a line from outside via its 9P
 server's writable /goto file, or from another instance via the buffer
 picker's plumb prompt (see below).
 
-Under a 9sh session started with -listen-unix, 9ed opens and saves
-through that session's namespace instead of raw OS calls, honoring
-any rebind the user has set up at /local ($_9SH_UNIX_SOCK; falls back
-to plain file I/O automatically outside 9sh, or if the dial fails).
+Under a 9sh session started with -listen-unix ($_9SH_UNIX_SOCK), a
+relative path is still a file on disk, from the working directory
+(the one 9sh's cd() put you in). An absolute path whose first element
+is in the session's namespace (/local, /p, ...) is opened and saved
+through the namespace; any other absolute path is a file on disk.
 
 Nav mode (every card in full, one after another; 'v' for a
 one-row-per-card outline instead):
@@ -121,7 +123,8 @@ Note mode (entered with 'n' from Nav):
 
 Browse mode (bare '9ed' or '9ed <dir>'):
   j/k, ↑/↓     move
-  enter        open file, or descend into directory
+  enter        open file, or go into directory
+  backspace    up a level (also h, ←)
   q, ^q        quit without opening anything
 
 Link picker (entered with 'l' from Nav):
@@ -159,7 +162,7 @@ func run() int {
 		return 0
 	}
 	if len(os.Args) > 2 {
-		fmt.Fprintln(os.Stderr, "usage: 9ed <file>")
+		fmt.Fprintln(os.Stderr, "usage: 9ed [file[:line] | dir]  (9ed -h for help)")
 		return 1
 	}
 
