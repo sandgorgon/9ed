@@ -691,6 +691,20 @@ func (m *model) dirtyMark() string {
 	return ""
 }
 
+// noteKind is the kind card i's note is keyed by in the sidecar: its
+// own Kind, numbered when earlier cards share its kind and title (see
+// notes.KindFor), so two `func init()` cards keep separate notes.
+func (m *model) noteKind(i int) string {
+	c := m.cards[i]
+	n := 1
+	for _, prev := range m.cards[:i] {
+		if prev.Kind == c.Kind && prev.Title == c.Title {
+			n++
+		}
+	}
+	return notes.KindFor(c.Kind, n)
+}
+
 // finalizeNoteEdit drops the current card's sidecar entry entirely if
 // editing left its note empty AND it has no flag set either — rather
 // than persisting a blank "# kind: title" header with nothing under it
@@ -702,8 +716,8 @@ func (m *model) dirtyMark() string {
 // body.
 func (m *model) finalizeNoteEdit() {
 	card := m.cards[m.cursor]
-	if !m.notesFile.Annotated(card.Kind, card.Title) {
-		m.notesFile.Delete(card.Kind, card.Title)
+	if !m.notesFile.Annotated(m.noteKind(m.cursor), card.Title) {
+		m.notesFile.Delete(m.noteKind(m.cursor), card.Title)
 	}
 }
 
@@ -992,7 +1006,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 
 	case noteChangedMsg:
 		card := m.cards[m.cursor]
-		m.notesFile.Set(card.Kind, card.Title, v.value)
+		m.notesFile.Set(m.noteKind(m.cursor), card.Title, v.value)
 		if m.noteEdited == nil {
 			m.noteEdited = make(map[int]bool)
 		}
@@ -1004,7 +1018,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// Save.
 		if len(m.cards) > 0 && m.cards[m.cursor].Kind != newCardKind {
 			card := m.cards[m.cursor]
-			m.notesFile.ToggleFlag(card.Kind, card.Title, v.flag)
+			m.notesFile.ToggleFlag(m.noteKind(m.cursor), card.Title, v.flag)
 			if m.noteEdited == nil {
 				m.noteEdited = make(map[int]bool)
 			}
@@ -1652,16 +1666,16 @@ const (
 func (m *model) cardBadges(i int) string {
 	c := m.cards[i]
 	badges := ""
-	if m.notesFile.HasFlag(c.Kind, c.Title, flagTodo) {
+	if m.notesFile.HasFlag(m.noteKind(i), c.Title, flagTodo) {
 		badges += "  " + todoGlyph
 	}
-	if m.notesFile.HasFlag(c.Kind, c.Title, flagNeedsReview) {
+	if m.notesFile.HasFlag(m.noteKind(i), c.Title, flagNeedsReview) {
 		badges += "  " + needsReviewGlyph
 	}
 	// Get's ok reports "an entry exists," which is now true for a
 	// flags-only, body-less entry too (see ToggleFlag) — the note glyph
 	// specifically needs a real, non-empty body.
-	if body, ok := m.notesFile.Get(c.Kind, c.Title); ok && body != "" {
+	if body, ok := m.notesFile.Get(m.noteKind(i), c.Title); ok && body != "" {
 		badges += "  " + noteGlyph
 	}
 	if i < len(m.refs) && len(m.refs[i]) > 0 {
@@ -1684,14 +1698,14 @@ func (m *model) cardBadgeStyle(i int) cell.Style {
 	theme := m.theme
 	c := m.cards[i]
 	switch {
-	case m.notesFile.HasFlag(c.Kind, c.Title, flagNeedsReview):
+	case m.notesFile.HasFlag(m.noteKind(i), c.Title, flagNeedsReview):
 		return cell.Style{Fg: theme.Warning}
-	case m.notesFile.HasFlag(c.Kind, c.Title, flagTodo):
+	case m.notesFile.HasFlag(m.noteKind(i), c.Title, flagTodo):
 		return cell.Style{Fg: theme.Accent}
 	case i < len(m.refs) && len(m.refs[i]) > 0:
 		return cell.Style{Fg: theme.Info}
 	default:
-		if body, ok := m.notesFile.Get(c.Kind, c.Title); ok && body != "" {
+		if body, ok := m.notesFile.Get(m.noteKind(i), c.Title); ok && body != "" {
 			return cell.Style{Fg: theme.Secondary}
 		}
 	}
@@ -1814,7 +1828,7 @@ func (m *model) editView() tui.Node {
 func (m *model) noteView() tui.Node {
 	theme := m.theme
 	card := m.cards[m.cursor]
-	body, _ := m.notesFile.Get(card.Kind, card.Title)
+	body, _ := m.notesFile.Get(m.noteKind(m.cursor), card.Title)
 
 	textarea := widget.TextArea(widget.TextAreaOptions{
 		Theme:    theme,

@@ -342,7 +342,11 @@ glance, not just by its glyph.
 The `.9an` sidecar is itself plain markdown — a `# kind: title` heading
 per annotated card, an optional `flags: ...` line, then the note body —
 readable and diffable on its own, and meant to be committed alongside
-the source, not personal scratch. Ctrl+S writes it alongside the
+the source, not personal scratch. When several cards share a kind and
+title (two `func init()`, say), the second one's heading reads
+`# func#2: func init() {`, the third's `#3`, and so on, so each keeps
+its own note. Renaming a card, or adding an earlier card with the same
+title, moves a note off the card it was written for. Ctrl+S writes it alongside the
 source, but only once something in it has actually changed.
 
 ## Following links

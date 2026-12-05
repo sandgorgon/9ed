@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sandgorgon/tui/input"
@@ -267,5 +268,36 @@ func TestSaveCmdRemovesSidecarWhenLastNoteDeleted(t *testing.T) {
 	}
 	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
 		t.Errorf("sidecar should be removed after the last note is deleted, stat error = %v", err)
+	}
+}
+
+// TestDuplicateTitlesKeepSeparateNotes: two cards with the same kind
+// and title (two `func init()`) each have their own note and flags.
+func TestDuplicateTitlesKeepSeparateNotes(t *testing.T) {
+	src := []byte("package foo\n\nfunc init() {\n}\n\nfunc init() {\n}\n")
+	cards := deck.GoSegmenter{}.Segment(src)
+	m := newModel("f.go", src, deck.GoSegmenter{}, cards, nil, nil)
+	var inits []int
+	for i, c := range cards {
+		if c.Name == "init" {
+			inits = append(inits, i)
+		}
+	}
+	if len(inits) != 2 || cards[inits[0]].Title != cards[inits[1]].Title {
+		t.Fatalf("want two init cards with the same title, got %+v", cards)
+	}
+
+	m.cursor = inits[1]
+	m.noteEditing = true
+	mm, _ := m.Update(noteChangedMsg{value: "second init's note"})
+	m = mm.(*model)
+	mm, _ = m.Update(toggleFlagMsg{flag: flagTodo})
+	m = mm.(*model)
+
+	if strings.Contains(m.cardBadges(inits[0]), noteGlyph) || m.notesFile.HasFlag(m.noteKind(inits[0]), cards[inits[0]].Title, flagTodo) {
+		t.Errorf("first init shows the second's note or flag: badges %q", m.cardBadges(inits[0]))
+	}
+	if !strings.Contains(m.cardBadges(inits[1]), noteGlyph) {
+		t.Errorf("second init lost its note: badges %q", m.cardBadges(inits[1]))
 	}
 }
