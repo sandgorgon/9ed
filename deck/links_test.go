@@ -130,7 +130,7 @@ func TestLinksCommentAwareness(t *testing.T) {
 		{"haskell operator is not a comment", ".hs", "x = a --> b.hs:5\n", nil},
 		{"haskell string", ".hs", "s = \"-- c.hs:6\"\n", nil},
 		{"kyu uses hash comments", ".kyu", "x := 1 # a.kyu:7\n", []string{"a.kyu:7"}},
-		{"unknown ext scans everything", ".py", "s = 'a.py:1'  # b.py:2\n", []string{"a.py:1", "b.py:2"}},
+		{"unknown ext scans everything", ".txt", "s = 'a.py:1'  # b.py:2\n", []string{"a.py:1", "b.py:2"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -230,6 +230,26 @@ func TestResolveAnchor(t *testing.T) {
 		got, ok := ResolveAnchor(cards, tt.anchor)
 		if got != tt.want || ok != tt.ok {
 			t.Errorf("ResolveAnchor(%q) = %d, %v; want %d, %v", tt.anchor, got, ok, tt.want, tt.ok)
+		}
+	}
+}
+
+// TestLinksNewLanguagesScanCommentsOnly: links in Python, Rust, JS/TS,
+// YAML and TOML files are found in comments, not strings or code.
+func TestLinksNewLanguagesScanCommentsOnly(t *testing.T) {
+	cases := []struct{ ext, src string }{
+		{".py", "x = \"lib.go:3\"  # see main.go:7\n"},
+		{".rs", "let s = \"lib.go:3\"; // see main.go:7\n"},
+		{".ts", "const u = `http://lib.go:3`; // see main.go:7\n"},
+		{".yaml", "a: \"lib.go:3\" # see main.go:7\n"},
+		{".toml", "a = \"lib.go:3\" # see main.go:7\n"},
+	}
+	for _, c := range cases {
+		src := []byte(c.src)
+		cards := []Card{{Span: [2]int{0, len(src)}}}
+		links := Links(src, cards, c.ext)[0]
+		if len(links) != 1 || links[0].Path != "main.go" {
+			t.Errorf("%s: links = %+v, want only main.go:7 from the comment", c.ext, links)
 		}
 	}
 }

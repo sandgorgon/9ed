@@ -312,6 +312,16 @@ func segmenterFor(path string) deck.Segmenter {
 		return deck.HaskellSegmenter{}
 	case ".kyu", ".ky":
 		return deck.KyuSegmenter{}
+	case ".py", ".pyi", ".pyw":
+		return deck.PythonSegmenter{}
+	case ".rs":
+		return deck.RustSegmenter{}
+	case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
+		return deck.JSSegmenter{}
+	case ".yaml", ".yml":
+		return deck.YAMLSegmenter{}
+	case ".toml":
+		return deck.TOMLSegmenter{}
 	default:
 		return deck.PlainSegmenter{}
 	}

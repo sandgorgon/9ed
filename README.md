@@ -14,8 +14,9 @@ modules in the same family, [`9vcs`](https://github.com/sandgorgon/9vcs) and
 dependencies — see [Why no `9auth`](#why-no-9auth) below.
 
 Status (`v0.16.0`): M0–M12 implemented —
-deck segmentation for all six target languages (Markdown, Go, Bash,
-C/C++, Haskell, `kyu`, plus a plain-text fallback for anything else),
+deck segmentation for Markdown, Go, Bash, C/C++, Haskell, `kyu`,
+Python, Rust, JavaScript/TypeScript, YAML and TOML (plus a plain-text
+fallback for anything else),
 Nav/Edit mode shell with `o`/`O` card insertion, `gg`/`G`/`PgUp`/`PgDn`/
 cross-card-jump navigation (restoring each card's cursor position across
 a jump), full-text search across titles and bodies with regexp,
@@ -31,7 +32,7 @@ edits](#reverting-unsaved-edits) below), cut/copy/paste at both the
 card and text-selection level with a quit confirmation for unsaved
 changes (see [Cut, copy, and paste](#cut-copy-and-paste) below),
 precise go-to-line, line numbers
-in a themed gutter, syntax highlighting for all six target languages (see
+in a themed gutter, syntax highlighting for every language it segments (see
 [Syntax highlighting](#syntax-highlighting) below), mouse click/scroll in Nav
 mode (see [Mouse support](#mouse-support) below), atomic save, a runtime
 light/dark theme toggle (`t`), soft line wrap in Edit mode (`w`/`Ctrl+W`,
@@ -236,27 +237,36 @@ what the buffer picker/inspect views are actually for.
   (`github.com/sandgorgon/9p/server`) — `/cards/<n>/{title,body,lang}`,
   `/tag` — so scripting a buffer (from `kyu`, or any shell) is a matter of
   reading and writing files, not calling into an editor-specific API.
-- Languages: Markdown, Go, Bash, C/C++, Haskell, and `kyu`. Go and `kyu` get
-  real AST-based segmentation (`go/parser`/`go/ast` for Go, `9sh/kyu/parser`
-  for `kyu`); the others use good-enough structural heuristics rather than a
-  full parser — this project doesn't try to live in C/C++/Bash/Haskell as
-  deeply as it does in Go and Haskell as target languages for actual use.
+- Languages: Markdown, Go, Bash, C/C++, Haskell, `kyu`, Python, Rust,
+  JavaScript/TypeScript, YAML, and TOML. Go and `kyu` get real AST-based
+  segmentation (`go/parser`/`go/ast` for Go, `9sh/kyu/parser` for `kyu`);
+  the others use good-enough structural heuristics rather than a full
+  parser. Python, Rust, JS/TS, YAML and TOML share one line-based
+  segmenter: a card starts at a top-level item in column 0 (a `def` or
+  `class`, an `fn`/`struct`/`impl`, a `function`/`class`/`const`, a
+  top-level YAML key or list item, a TOML `[table]`), and takes the
+  comments, decorators and attributes directly above it along. Runs of
+  imports, and of other top-level statements, are one card. Multi-line
+  strings, block comments and template literals are tracked, so an
+  item-like line inside one doesn't start a card.
 
 ## Syntax highlighting
 
-Edit mode highlights all six of `segmenterFor`'s target languages. Go and
+Edit mode highlights every language `segmenterFor` knows. Go and
 `kyu` — the two with their own real tokenizer already available (Go via
 stdlib `go/scanner`, `kyu` via `9sh`'s own `kyu/lexer`) — get exact,
-token-accurate highlighting. C/C++, Bash, Haskell, and Markdown use a
+token-accurate highlighting. The others use a
 combined regexp per language instead — a "good enough heuristic," not a
 real grammar, the same trade-off `CSegmenter`/`BashSegmenter`/
 `HaskellSegmenter` already accept for structural segmentation.
 
-Go, C/C++, Bash, and Haskell share up to eight semantic roles, each in a
+Go and the other code languages share up to eight semantic roles, each in a
 fixed theme color: keyword, comment, string/char literal, numeric
 literal, type name, constant, and — where the language has one —
-builtin function/command, preprocessor directive, pragma, or shell
-variable. `kyu` uses keyword/comment/string/number/constant (its
+builtin function/command, preprocessor directive (also used for
+decorators, Rust attributes and YAML document markers), pragma, or
+variable (shell variables, YAML anchors). YAML keys and TOML keys are
+colored as types, TOML table headers as keywords. `kyu` uses keyword/comment/string/number/constant (its
 `true`/`false`/`null` are colored as constants, not keywords), plus a
 Path literal styled like a string; its lexer has no separate
 builtin-function token kind, so that role doesn't apply. Markdown's
@@ -271,8 +281,8 @@ only an attribute, leaving color alone).
 In Edit mode, a line wider than the screen is either **wrapped** onto
 the following rows at word boundaries, or left on one row that
 **scrolls sideways** as the cursor moves along it. Wrapping is on by
-default for Markdown and plain-text files and off for code (Go, Bash,
-C/C++, Haskell, `kyu`), where a wrapped line reads like two statements.
+default for Markdown and plain-text files and off for code and config
+files, where a wrapped line reads like two statements.
 Nav mode's document view follows the same setting. `w` in Nav mode or
 `Ctrl+W` in Edit mode toggles it for the rest of the session; opening another file through a link goes back to that
 file type's default. Card notes always wrap.
@@ -363,8 +373,8 @@ source, but only once something in it has actually changed.
 unsaved edits — and `Enter` follows the selected one. What counts:
 
 - `path.ext:LINE`, `path.ext#anchor`, Markdown `[text](target)`, and
-  `http(s)://` URLs, found in **comments** for Go, C-family, shell,
-  Haskell and kyu files, and anywhere in the text of Markdown and
+  `http(s)://` URLs, found in **comments** for every language 9ed
+  knows except Markdown, and anywhere in the text of Markdown and
   unrecognized files. Strings and code are never scanned.
 - A bare symbol only after an explicit marker: `@see Name` or
   `ref: Name` (also `@see file.go:Name`, `@see #heading`). A plain word

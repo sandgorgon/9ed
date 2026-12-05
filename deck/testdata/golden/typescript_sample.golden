@@ -1,0 +1,7 @@
+import    name=""           [0,41) "import type { Request } from \"express\";"
+interface name="User"       [41,98) "export interface User {"
+type      name="ID"         [98,133) "export type ID = string | number;"
+enum      name="Color"      [133,178) "export const enum Color {"
+namespace name=""           [178,233) "declare module \"lib\" {"
+class     name="Base"       [233,299) "export abstract class Base {}"
+function  name="find"       [299,406) "export function find(users: User[], id: ID): User | undefined {"

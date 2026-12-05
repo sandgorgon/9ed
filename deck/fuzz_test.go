@@ -10,13 +10,19 @@ import (
 // under testdata/. A new Segmenter is added here so the fuzz test
 // covers it too.
 var segmenters = map[string]Segmenter{
-	"bash":     BashSegmenter{},
-	"c":        CSegmenter{},
-	"golang":   GoSegmenter{},
-	"haskell":  HaskellSegmenter{},
-	"kyu":      KyuSegmenter{},
-	"markdown": MarkdownSegmenter{},
-	"plain":    PlainSegmenter{},
+	"bash":       BashSegmenter{},
+	"c":          CSegmenter{},
+	"golang":     GoSegmenter{},
+	"haskell":    HaskellSegmenter{},
+	"kyu":        KyuSegmenter{},
+	"markdown":   MarkdownSegmenter{},
+	"plain":      PlainSegmenter{},
+	"python":     PythonSegmenter{},
+	"rust":       RustSegmenter{},
+	"javascript": JSSegmenter{},
+	"typescript": JSSegmenter{},
+	"yaml":       YAMLSegmenter{},
+	"toml":       TOMLSegmenter{},
 }
 
 // FuzzSegmentCoverage checks the invariant Save depends on, for every

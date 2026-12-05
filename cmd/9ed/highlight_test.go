@@ -564,3 +564,63 @@ func TestKyuHighlights(t *testing.T) {
 		}
 	})
 }
+
+// TestRegexHighlightsNewLanguages checks a few tokens per language get
+// the role they should — and that a keyword inside a string or comment
+// is colored as the string or comment, not the keyword.
+func TestRegexHighlightsNewLanguages(t *testing.T) {
+	theme := style.DefaultDark()
+	type want struct {
+		text string
+		fg   any
+	}
+	cases := []struct {
+		ext   string
+		body  string
+		wants []want
+	}{
+		{".py", "@cache\ndef f(x):\n    \"\"\"def in doc\"\"\"\n    return None  # if\n", []want{
+			{"@cache", theme.Info}, {"def", theme.Secondary}, {`"""def in doc"""`, theme.Success},
+			{"None", theme.Accent}, {"# if", theme.Muted},
+		}},
+		{".rs", "#[derive(Debug)]\npub fn f<'a>(s: &'a str) -> u32 {\n    println!(\"fn {}\", 'x');\n    let r = r#\"let\"#; // fn\n    42u32\n}\n", []want{
+			{"#[derive(Debug)]", theme.Info}, {"fn", theme.Secondary}, {"println!", theme.Info},
+			{`"fn {}"`, theme.Success}, {"'x'", theme.Success}, {`r#"let"#`, theme.Success},
+			{"// fn", theme.Muted}, {"42u32", theme.Warning}, {"u32", theme.Primary},
+		}},
+		{".ts", "export const f = (n: number): string => `if ${n}`; // const\n", []want{
+			{"export", theme.Secondary}, {"number", theme.Primary}, {"`if ${n}`", theme.Success}, {"// const", theme.Muted},
+		}},
+		{".yaml", "---\nname: web # comment\nurl: http://a#b\nbase: &b\n  on: true\n", []want{
+			{"---", theme.Info}, {"name:", theme.Primary}, {" # comment", theme.Muted},
+			{"url:", theme.Primary}, {"  on:", theme.Primary}, {"&b", theme.Primary}, {"true", theme.Accent},
+		}},
+		{".toml", "[package]\nname = \"x#y\" # c\nlto = true\n", []want{
+			{"[package]", theme.Secondary}, {"name =", theme.Primary}, {`"x#y"`, theme.Success},
+			{"# c", theme.Muted}, {"true", theme.Accent},
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.ext, func(t *testing.T) {
+			spans := highlightsFor(c.ext, c.body, theme)
+			runes := []rune(c.body)
+			got := map[string]any{}
+			for _, sp := range spans {
+				got[string(runes[sp.Start:sp.End])] = sp.Style.Fg
+			}
+			for _, w := range c.wants {
+				if fg, ok := got[w.text]; !ok || fg != w.fg {
+					t.Errorf("%q: got %v (present %v), want %v; spans %q", w.text, fg, ok, w.fg, keys(got))
+				}
+			}
+		})
+	}
+}
+
+func keys(m map[string]any) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}

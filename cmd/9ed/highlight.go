@@ -39,6 +39,16 @@ func highlightsFor(ext string, body string, theme style.Theme) []widget.StyleSpa
 		return regexHighlights(body, theme, haskellLangRe, regexGroupStyle)
 	case ".md", ".markdown":
 		return regexHighlights(body, theme, mdLangRe, mdGroupStyle)
+	case ".py", ".pyi", ".pyw":
+		return regexHighlights(body, theme, pythonLangRe, regexGroupStyle)
+	case ".rs":
+		return regexHighlights(body, theme, rustLangRe, regexGroupStyle)
+	case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
+		return regexHighlights(body, theme, jsLangRe, regexGroupStyle)
+	case ".yaml", ".yml":
+		return regexHighlights(body, theme, yamlLangRe, regexGroupStyle)
+	case ".toml":
+		return regexHighlights(body, theme, tomlLangRe, regexGroupStyle)
 	default:
 		return nil
 	}
@@ -120,6 +130,76 @@ var haskellLangRe = regexp.MustCompile(
 		`|(?P<number>\b0[xX][0-9a-fA-F]+\b|\b\d+(?:\.\d+)?\b)` +
 		`|(?P<keyword>\b(?:module|import|qualified|as|hiding|type|data|newtype|class|instance|deriving|where|let|in|case|of|do|if|then|else|forall|infixl|infixr|infix)\b)` +
 		`|(?P<type>\b[A-Z][A-Za-z0-9_']*\b)`,
+)
+
+// pythonLangRe tokenizes Python well enough for coloring, with the
+// same leftmost-first ordering as cLangRe: triple-quoted strings ahead
+// of ordinary ones, comments and strings ahead of everything else. A
+// decorator is colored like a C preprocessor line.
+var pythonLangRe = regexp.MustCompile(
+	`(?P<comment>#[^\n]*)` +
+		`|(?P<string>(?s:[rRbBfFuU]{0,2}"""(?:\\.|[^\\])*?"""|[rRbBfFuU]{0,2}\'\'\'(?:\\.|[^\\])*?\'\'\')|[rRbBfFuU]{0,2}"(?:\\.|[^"\\\n])*"|[rRbBfFuU]{0,2}'(?:\\.|[^'\\\n])*')` +
+		`|(?P<preprocessor>(?m:^[ \t]*@[\w.]+))` +
+		`|(?P<number>\b0[xXoObB][0-9a-fA-F_]+\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?j?\b)` +
+		`|(?P<constant>\b(?:True|False|None|self|cls)\b)` +
+		`|(?P<builtin>\b(?:print|len|range|open|str|int|float|list|dict|set|tuple|bool|isinstance|super|enumerate|zip|map|filter|sorted|min|max|sum|any|all|repr|type|getattr|setattr|hasattr)\b)` +
+		`|(?P<keyword>\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield|match|case)\b)`,
+)
+
+// rustLangRe tokenizes Rust well enough for coloring. Block comments
+// don't nest here (RustSegmenter's scan does track nesting); raw
+// strings are recognized with up to two '#'s; a char literal needs its
+// closing quote right after one character or escape, so a lifetime
+// ('a) isn't read as one. Attributes are colored like a C preprocessor
+// line, macro invocations (name!) like builtins.
+var rustLangRe = regexp.MustCompile(
+	`(?P<comment>//[^\n]*|(?s:/\*.*?\*/))` +
+		`|(?P<string>(?s:b?r##".*?"##|b?r#".*?"#|b?r".*?")|b?"(?:\\.|[^"\\])*"|b?'(?:\\(?:u\{[0-9a-fA-F]+\}|.)|[^'\\\n])')` +
+		`|(?P<preprocessor>#!?\[[^\]\n]*\]?)` +
+		`|(?P<builtin>\b[a-z_][a-z0-9_]*!)` +
+		`|(?P<number>\b0[xXoObB][0-9a-fA-F_]+(?:[iu](?:8|16|32|64|128|size))?\b|\b\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?(?:[iuf](?:8|16|32|64|128|size))?\b)` +
+		`|(?P<constant>\b(?:true|false|None|Some|Ok|Err|self|Self)\b)` +
+		`|(?P<type>\b(?:i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize|f32|f64|bool|char|str|String|Vec|Option|Result|Box)\b)` +
+		`|(?P<keyword>\b(?:as|async|await|break|const|continue|crate|dyn|else|enum|extern|fn|for|if|impl|in|let|loop|match|mod|move|mut|pub|ref|return|static|struct|super|trait|type|union|unsafe|use|where|while)\b)`,
+)
+
+// jsLangRe tokenizes JavaScript and TypeScript well enough for coloring.
+// Template literals are colored whole, including any ${...} inside;
+// regex literals aren't recognized. Decorators are colored like a C
+// preprocessor line.
+var jsLangRe = regexp.MustCompile(
+	`(?P<comment>//[^\n]*|(?s:/\*.*?\*/))` +
+		"|(?P<string>(?s:`(?:\\\\.|[^`\\\\])*`)" + `|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')` +
+		`|(?P<preprocessor>@[\w.]+)` +
+		`|(?P<number>\b0[xXoObB][0-9a-fA-F_]+n?\b|\b\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?n?\b)` +
+		`|(?P<constant>\b(?:true|false|null|undefined|NaN|Infinity|this|super)\b)` +
+		`|(?P<type>\b(?:string|number|boolean|any|unknown|never|void|object|symbol|bigint)\b)` +
+		`|(?P<keyword>\b(?:abstract|as|async|await|break|case|catch|class|const|continue|debugger|declare|default|delete|do|else|enum|export|extends|finally|for|from|function|get|if|implements|import|in|instanceof|interface|keyof|let|namespace|new|of|private|protected|public|readonly|return|set|static|switch|throw|try|type|typeof|var|while|with|yield)\b)`,
+)
+
+// yamlLangRe tokenizes YAML well enough for coloring: a '#' starts a
+// comment only at the start of a line or after a space (a '#' in a URL
+// doesn't); mapping keys are colored as types; anchors and aliases as
+// variables; document markers like a C preprocessor line.
+var yamlLangRe = regexp.MustCompile(`(?m)` +
+	`(?P<comment>(?:^|[ \t])#[^\n]*)` +
+	`|(?P<string>"(?:\\.|[^"\\\n])*"|'(?:''|[^'\n])*')` +
+	`|(?P<preprocessor>^(?:---|\.\.\.)(?:[ \t]|$))` +
+	`|(?P<type>^[ \t]*(?:-[ \t]+)?[^\s#:\-'"][^:#\n]*?:)(?:[ \t]|$)` +
+	`|(?P<variable>[&*][\w\-]+)` +
+	`|(?P<number>\b\d+(?:\.\d+)?\b)` +
+	`|(?P<constant>\b(?:true|false|null|yes|no|on|off|True|False|Null)\b|~)`,
+)
+
+// tomlLangRe tokenizes TOML well enough for coloring: table headers as
+// keywords, keys as types, multi-line strings ahead of ordinary ones.
+var tomlLangRe = regexp.MustCompile(`(?m)` +
+	`(?P<comment>#[^\n]*)` +
+	`|(?P<string>(?s:"""(?:\\.|[^\\])*?"""|\'\'\'.*?\'\'\')|"(?:\\.|[^"\\\n])*"|'[^'\n]*')` +
+	`|(?P<keyword>^[ \t]*\[\[?[^\]\n]*\]\]?)` +
+	`|(?P<type>^[ \t]*[\w.\-"']+[ \t]*=)` +
+	`|(?P<number>\b\d[\d_:\-T.Z+]*\b)` +
+	`|(?P<constant>\b(?:true|false|inf|nan)\b)`,
 )
 
 // mdBacktick and mdTripleBacktick hold literal backtick runs — a Go raw

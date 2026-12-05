@@ -7,7 +7,7 @@ import (
 
 // segmenterExts names one file extension per segmenter segmenterFor
 // picks, so the save fuzz test runs the input through each of them.
-var segmenterExts = []string{".go", ".md", ".sh", ".c", ".hs", ".kyu", ".txt"}
+var segmenterExts = []string{".go", ".md", ".sh", ".c", ".hs", ".kyu", ".txt", ".py", ".rs", ".ts", ".yaml", ".toml"}
 
 // FuzzSaveRoundTrip checks that saving a file nobody edited writes back
 // exactly the bytes that were read, for every segmenter, and that
