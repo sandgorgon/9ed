@@ -97,7 +97,10 @@ between meaningful chunks of the file instead of individual lines.
   editor, scoped to just that card's body. Type normally; `Esc` goes
   back to Nav (not `Ctrl+C` — see [Cut, copy, and
   paste](#cut-copy-and-paste) below for why).
-- `Ctrl+S` saves, from either mode.
+- `Ctrl+S` saves, from either mode. If another program changed the
+  file since 9ed read it, nothing is written and the status line says
+  so: `Ctrl+S` again overwrites their change, `Ctrl+L` reloads the
+  file (dropping your edits).
 - `Ctrl+Q` quits. With unsaved changes, it asks first — `s`: save and
   quit, `q`/`y`: quit without saving, `esc`/`n`: cancel — a clean
   buffer quits instantly, no prompt.
@@ -126,6 +129,7 @@ even installed it, or searching this page.
 | Key | Action |
 |---|---|
 | `Ctrl+S` | Save |
+| `Ctrl+L` | Reload the file from disk |
 | `Ctrl+Q` | Quit (asks first if there are unsaved changes) |
 
 **Nav mode:**

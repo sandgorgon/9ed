@@ -96,7 +96,10 @@ one-row-per-card outline instead):
   ^o           back to the file a link was followed from
   t            toggle light/dark theme
   w            toggle line wrap
-  ^s           save
+  ^s           save; if the file changed on disk since it was read,
+               nothing is written and ^s again overwrites it
+  ^l           reload the file from disk (refused with unsaved edits,
+               unless a save just found the file changed)
   q, ^q        quit
 
 Edit mode:
@@ -208,6 +211,7 @@ func run() int {
 	// common case) or any read failure just means no notes for this
 	// file, not an error opening it.
 	m.notesFile = readNotes(loc)
+	m.disk = statDisk(loc)
 	if os.Getenv(nsSockEnv) != "" && !namespace.available() {
 		m.notice = "9sh namespace unreachable — every path is an OS path"
 	}
@@ -517,6 +521,14 @@ type model struct {
 	saveQueued bool
 	fileGen    int
 
+	// disk is the open file's state on disk as of the last read or
+	// write (see diskState). A save that finds it changed writes
+	// nothing and sets diskConflict, which the status line reports
+	// until the next Ctrl+S (forceSave: overwrite) or Ctrl+L (reload).
+	disk         diskState
+	diskConflict bool
+	forceSave    bool
+
 	// notesFile holds this file's .9an sidecar (see package notes) —
 	// always non-nil, empty when no sidecar exists yet. Loaded once at
 	// startup (see run()); noteView's OnChange (see noteChangedMsg)
@@ -759,7 +771,7 @@ func (m *model) finalizeNoteEdit() {
 // statusBarNode, whose StatusBar always overrides Bg with chromeBg
 // (theme.Border) regardless of what's set here, so only Fg matters.
 func (m *model) helpStyle() cell.Style {
-	if m.saveErr != "" {
+	if m.saveErr != "" || m.diskConflict {
 		return cell.Style{Fg: m.theme.Error}
 	}
 	return m.theme.ChromeText()
@@ -773,6 +785,9 @@ func (m *model) statusLine(rest string) string {
 	}
 	if m.saveErr != "" {
 		return rest + "  save failed: " + m.saveErr
+	}
+	if m.diskConflict {
+		return rest + "  not saved: file changed on disk — ^s: overwrite it   ^l: reload it (drops your edits)"
 	}
 	return rest
 }
@@ -1298,6 +1313,9 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	case saveDoneMsg:
 		return m, m.applySaveDone(v)
 
+	case reloadedMsg:
+		m.applyReload(v)
+
 	case input.KeyEvent:
 		// A notice (see model.notice) lives until the next keypress —
 		// the raw key reaches Update before whatever Msg it produces, so
@@ -1313,6 +1331,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			case v.Rune == 's' || (v.Mod&input.ModCtrl != 0 && v.Rune == 's'):
 				m.confirmingQuit = false
 				m.quitAfterSave = true
+				m.forceSave = m.diskConflict
 				return m, m.requestSave()
 			case v.Rune == 'q' || v.Rune == 'y' || (v.Mod&input.ModCtrl != 0 && v.Rune == 'q'):
 				return m, tui.Quit()
@@ -1340,7 +1359,16 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// so it's a no-op there, never a stray inserted character.
 		if v.Mod&input.ModCtrl != 0 && v.Rune == 's' {
 			m.cancelPendingNav()
+			// After a save found the file changed on disk, Ctrl+S
+			// again is the user saying "overwrite it anyway".
+			m.forceSave = m.diskConflict
 			return m, m.requestSave()
+		}
+		// Ctrl+L: reload the file from disk (see requestReload).
+		// Unclaimed by TextArea, and listEvent ignores Ctrl+letters.
+		if v.Mod&input.ModCtrl != 0 && v.Rune == 'l' {
+			m.cancelPendingNav()
+			return m, m.requestReload()
 		}
 		if m.replacing {
 			// No focused widget renders here (see replaceView's doc
@@ -1903,7 +1931,8 @@ type helpSection struct {
 // not recomputed per frame.
 var helpSections = []helpSection{
 	{"GLOBAL (any mode)", [][2]string{
-		{"^s", "save"},
+		{"^s", "save (after \"file changed on disk\": overwrite it)"},
+		{"^l", "reload the file from disk (needs a saved buffer, or a disk conflict)"},
 		{"^q", "quit"},
 	}},
 	{"NAV (default view)", [][2]string{
@@ -2093,6 +2122,11 @@ func (m *model) listEvent(e input.Event) tui.Msg {
 	// letter plus ModCtrl, so Ctrl+O would otherwise match 'o' below.
 	case ke.Mod&input.ModCtrl != 0 && ke.Rune == 'o':
 		return backLinkMsg{}
+	// Any other Ctrl+letter is a global key Update handles (Ctrl+S,
+	// Ctrl+L, ...) or nothing at all — never the bare letter's action
+	// (Ctrl+N opening the note editor, Ctrl+P pasting a card).
+	case ke.Mod&input.ModCtrl != 0 && ke.Rune != 0:
+		return nil
 	case ke.Key == input.KeyUp || ke.Rune == 'k':
 		return navUp
 	case ke.Key == input.KeyDown || ke.Rune == 'j':

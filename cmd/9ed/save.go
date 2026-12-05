@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -54,13 +56,101 @@ func (m *model) reassemble() []byte {
 // sidecar as it stood when the save started, written or not, so Update
 // can tell whether a note changed while the save ran (see
 // applySaveDone).
+//
+// conflict reports that nothing was written because the file changed on
+// disk since 9ed read or last wrote it (see diskState); disk is the
+// file's state right after a successful write.
 type saveDoneMsg struct {
-	gen   int
-	path  string
-	src   []byte
-	notes []byte
-	cards []deck.Card
-	err   error
+	gen      int
+	path     string
+	src      []byte
+	notes    []byte
+	cards    []deck.Card
+	err      error
+	conflict bool
+	disk     diskState
+}
+
+// diskState is what the open file looked like on disk the last time 9ed
+// read or wrote it, to notice someone else changing it before a save
+// overwrites their change. known is false when that couldn't be found
+// out (a Stat error other than "doesn't exist"), and then nothing is
+// ever reported as changed.
+type diskState struct {
+	known, exists bool
+	info          fileInfo
+}
+
+// statDisk reads loc's current diskState.
+func statDisk(loc location) diskState {
+	info, err := loc.fsys().Stat(loc.path)
+	switch {
+	case err == nil:
+		return diskState{known: true, exists: true, info: info}
+	case errors.Is(err, fs.ErrNotExist):
+		return diskState{known: true}
+	}
+	return diskState{}
+}
+
+// changedFrom reports whether d is a different file state than before:
+// created, deleted, or rewritten (size, mtime, or the namespace's
+// version differ).
+func (d diskState) changedFrom(before diskState) bool {
+	if !d.known || !before.known {
+		return false
+	}
+	if d.exists != before.exists {
+		return true
+	}
+	return d.exists && (d.info.size != before.info.size ||
+		!d.info.modTime.Equal(before.info.modTime) ||
+		d.info.version != before.info.version)
+}
+
+// reloadedMsg is reloadCmd's result: the open file read again from disk.
+type reloadedMsg struct {
+	gen int
+	src []byte
+	err error
+}
+
+// reloadCmd reads the open file again, on its own goroutine.
+func (m *model) reloadCmd() tui.Cmd {
+	loc, gen := m.loc, m.fileGen
+	return func() tui.Msg {
+		src, err := loc.fsys().ReadFile(loc.path)
+		return reloadedMsg{gen: gen, src: src, err: err}
+	}
+}
+
+// requestReload is Ctrl+L: read the file again from disk, dropping
+// unsaved edits. That is refused while there are any, unless a save
+// has just found the file changed on disk (diskConflict), which is when
+// dropping them is the point.
+func (m *model) requestReload() tui.Cmd {
+	if m.hasUnsavedChanges() && !m.diskConflict {
+		m.notice = "unsaved changes — ^l reloads only a saved buffer, or after a disk conflict"
+		return nil
+	}
+	return m.reloadCmd()
+}
+
+// applyReload replaces the buffer with the file as read again, staying
+// on the same card where the file still has one.
+func (m *model) applyReload(v reloadedMsg) {
+	if v.gen != m.fileGen {
+		return
+	}
+	if v.err != nil && !errors.Is(v.err, fs.ErrNotExist) {
+		m.notice = "reload failed: " + v.err.Error()
+		return
+	}
+	cursor := m.cursor
+	cards := m.seg.Segment(v.src)
+	m.openFile(m.loc, v.src, m.seg, cards)
+	m.cursor = min(cursor, max(len(cards)-1, 0))
+	m.notice = "reloaded from disk"
 }
 
 // requestSave is how Update starts a save: at most one runs at a time.
@@ -102,7 +192,13 @@ func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
 		m.quitAfterSave = false
 		return next
 	}
+	if v.conflict {
+		m.diskConflict = true
+		m.quitAfterSave = false
+		return next
+	}
 	m.saveErr = ""
+	m.disk, m.diskConflict = v.disk, false
 	if !bytes.Equal(m.reassemble(), v.src) || !bytes.Equal(m.notesFile.Marshal(), v.notes) {
 		m.notice = "saved — changes made while saving are still unsaved"
 		m.quitAfterSave = false
@@ -135,6 +231,8 @@ func (m *model) saveCmd() tui.Cmd {
 	loc := m.loc
 	seg := m.seg
 	gen := m.fileGen
+	expect, force := m.disk, m.forceSave
+	m.forceSave = false
 	newSrc := m.reassemble()
 
 	writeSidecar := len(m.noteEdited) > 0
@@ -142,6 +240,9 @@ func (m *model) saveCmd() tui.Cmd {
 
 	return func() tui.Msg {
 		fail := func(err error) tui.Msg { return saveDoneMsg{gen: gen, path: path, err: err} }
+		if !force && statDisk(loc).changedFrom(expect) {
+			return saveDoneMsg{gen: gen, path: path, conflict: true}
+		}
 		if err := loc.fsys().WriteFile(loc.path, newSrc); err != nil {
 			return fail(err)
 		}
@@ -161,7 +262,7 @@ func (m *model) saveCmd() tui.Cmd {
 				return fail(err)
 			}
 		}
-		return saveDoneMsg{gen: gen, path: path, src: newSrc, notes: sidecar, cards: seg.Segment(newSrc)}
+		return saveDoneMsg{gen: gen, path: path, src: newSrc, notes: sidecar, cards: seg.Segment(newSrc), disk: statDisk(loc)}
 	}
 }
 

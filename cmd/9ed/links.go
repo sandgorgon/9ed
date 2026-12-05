@@ -456,7 +456,8 @@ func (m *model) openFile(loc location, src []byte, seg deck.Segmenter, cards []d
 	m.cancelPendingNav()
 	m.loc, m.path, m.src, m.seg, m.cards = loc, loc.String(), src, seg, cards
 	m.fileGen++ // a save still running for the old file is now stale
-	m.saveQueued = false
+	m.saveQueued, m.forceSave = false, false
+	m.disk, m.diskConflict = statDisk(loc), false
 	m.cursor = 0
 	m.docTop, m.docCursor = 0, -1 // the document view starts at the first card
 	m.editing, m.noteEditing = false, false
