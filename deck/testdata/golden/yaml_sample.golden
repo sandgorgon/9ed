@@ -1,0 +1,7 @@
+key       name="name"       [0,32) "name: web"
+key       name="quoted key" [32,48) "\"quoted key\": 1"
+key       name="version"    [48,60) "version: 2"
+key       name="servers"    [60,139) "servers:"
+key       name="description" [139,197) "description: |"
+item      name=""           [197,249) "- name: first"
+item      name=""           [249,264) "- name: second"

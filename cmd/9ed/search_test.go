@@ -44,8 +44,8 @@ func TestFilteredIndices(t *testing.T) {
 		}
 	})
 
-	t.Run("case-insensitive substring match", func(t *testing.T) {
-		m.query = "WAL"
+	t.Run("a lowercase query matches any case", func(t *testing.T) {
+		m.query = "wal"
 		got := m.filteredIndices()
 		want := []int{0, 2, 4}
 		if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] || got[2] != want[2] {
@@ -465,5 +465,26 @@ func TestListEventSearchRouting(t *testing.T) {
 	}
 	if got := m.listEvent(input.KeyEvent{Key: input.KeyEsc}); got != (cancelSearchMsg{}) {
 		t.Errorf("while searching, listEvent(Esc) = %#v, want cancelSearchMsg{}", got)
+	}
+}
+
+func TestSearchSmartCase(t *testing.T) {
+	cases := []struct {
+		query, text string
+		match       bool
+	}{
+		{"walrus", "func Walrus()", true},
+		{"Walrus", "func Walrus()", true},
+		{"Walrus", "the walrus", false},
+		{`\S+rus`, "WALRUS", true},      // \S is an escape, not an uppercase letter
+		{`\p{Lu}alrus`, "Walrus", true}, // so is a class name
+		{`\p{Lu}alrus`, "WALRUS", true}, // ...and the pattern stays case-insensitive
+		{`[A-Z]alrus`, "walrus", false}, // an uppercase range is the user's own: case-sensitive
+	}
+	for _, c := range cases {
+		re, ok := searchRegexp(c.query)
+		if !ok || re.MatchString(c.text) != c.match {
+			t.Errorf("searchRegexp(%q).MatchString(%q) = %v, want %v", c.query, c.text, ok && re.MatchString(c.text), c.match)
+		}
 	}
 }

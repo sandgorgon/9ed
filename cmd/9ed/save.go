@@ -18,26 +18,32 @@ import (
 // non-overlapping (see deck.Segmenter's doc comment) — reassembly never
 // has to reason about gaps or overlaps, just walk the deck in order.
 func (m *model) reassemble() []byte {
+	return reassembleCards(m.src, m.cards, m.edited)
+}
+
+// reassembleCards is reassemble for any buffer state: the 9P server's
+// /body uses it on a snapshot.
+func reassembleCards(src []byte, cards []deck.Card, edited map[int]string) []byte {
 	var buf bytes.Buffer
-	buf.Grow(len(m.src))
-	for i, c := range m.cards {
-		content := m.src[c.Span[0]:c.Span[1]]
-		if v, ok := m.edited[i]; ok {
+	buf.Grow(len(src))
+	for i, c := range cards {
+		orig := src[c.Span[0]:c.Span[1]]
+		content := orig
+		if v, ok := edited[i]; ok {
 			content = []byte(v)
+			// A card that ended with a newline and was edited into one
+			// that doesn't (the last keystroke left the cursor mid-line
+			// at the card's end) gets it back. Without this, the next
+			// card's first line is glued onto this one — observed live:
+			// an edited var-block card missing its trailing '\n'
+			// swallowed the following card entirely into a comment once
+			// reassembled and re-parsed. An untouched card is written
+			// exactly as read.
+			if i < len(cards)-1 && len(content) > 0 && content[len(content)-1] != '\n' && bytes.HasSuffix(orig, []byte("\n")) {
+				content = append(content, '\n')
+			}
 		}
 		buf.Write(content)
-		// A card's original span always ends at the next card's start,
-		// which (for every current Segmenter) is a line boundary — so
-		// content ending without '\n' only happens after an edit that
-		// stripped the trailing newline (e.g. the user's last keystroke
-		// left the cursor mid-line at the card's end). Without this,
-		// that missing newline silently glues the next card's first
-		// line onto this one — observed live: an edited var-block card
-		// missing its trailing '\n' swallowed the following card
-		// entirely into a comment once reassembled and re-parsed.
-		if i < len(m.cards)-1 && len(content) > 0 && content[len(content)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
 	}
 	return buf.Bytes()
 }
@@ -136,13 +142,23 @@ func (m *model) requestReload() tui.Cmd {
 // applyReload replaces the buffer with the file as read again, staying
 // on the same card where the file still has one.
 func (m *model) applyReload(v reloadedMsg) {
+	waiting := m.ctlReloads
+	m.ctlReloads = nil
+	answer := func(err error) {
+		for _, w := range waiting {
+			w <- err
+		}
+	}
 	if v.gen != m.fileGen {
+		answer(fmt.Errorf("the buffer has since switched to %s; not reloaded", m.path))
 		return
 	}
 	if v.err != nil && !errors.Is(v.err, fs.ErrNotExist) {
 		m.notice = "reload failed: " + v.err.Error()
+		answer(v.err)
 		return
 	}
+	defer answer(nil)
 	cursor := m.cursor
 	cards := m.seg.Segment(v.src)
 	m.openFile(m.loc, v.src, m.seg, cards)
@@ -171,6 +187,27 @@ func (m *model) requestSave() tui.Cmd {
 // would lose it. In that case the edits stay as they are, still marked
 // unsaved, and the next Ctrl+S writes them.
 func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
+	waiting := m.ctlSaves
+	m.ctlSaves = nil
+	if m.saveQueued {
+		m.ctlSaves, m.ctlQueuedSaves = m.ctlQueuedSaves, nil
+	}
+	cmd := m.applySaveResult(v)
+	var err error
+	switch {
+	case v.err != nil:
+		err = v.err
+	case v.conflict:
+		err = errors.New("not saved: the file changed on disk since it was read; write save! to overwrite it")
+	}
+	for _, w := range waiting {
+		w <- err
+	}
+	return cmd
+}
+
+// applySaveResult is applySaveDone's effect on the buffer.
+func (m *model) applySaveResult(v saveDoneMsg) tui.Cmd {
 	m.saving = false
 	var next tui.Cmd
 	if m.saveQueued {
@@ -202,6 +239,7 @@ func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
 		return next
 	}
 	m.src, m.cards, m.edited, m.noteEdited, m.cursorPos = v.src, v.cards, nil, nil, nil
+	m.orphansEdited = false
 	m.refs = deck.References(m.src, m.cards)
 	if m.cursor >= len(m.cards) {
 		m.cursor = max(len(m.cards)-1, 0)
@@ -232,7 +270,7 @@ func (m *model) saveCmd() tui.Cmd {
 	m.forceSave = false
 	newSrc := m.reassemble()
 
-	writeSidecar := len(m.noteEdited) > 0
+	writeSidecar := len(m.noteEdited) > 0 || m.orphansEdited
 	sidecar := m.notesFile.Marshal()
 
 	return func() tui.Msg {
@@ -261,4 +299,35 @@ func (m *model) saveCmd() tui.Cmd {
 		}
 		return saveDoneMsg{gen: gen, path: path, src: newSrc, notes: sidecar, cards: seg.Segment(newSrc), disk: statDisk(loc)}
 	}
+}
+
+// applyCtl starts a command written to /ctl (see p9CtlMsg). A command
+// that can start is answered when it finishes; one that can't is
+// answered now.
+func (m *model) applyCtl(v p9CtlMsg) tui.Cmd {
+	if v.gen != m.fileGen {
+		v.result <- fmt.Errorf("the buffer has since switched to %s; %q not applied", m.path, v.cmd)
+		return nil
+	}
+	switch v.cmd {
+	case "save", "save!":
+		if v.cmd == "save!" {
+			m.forceSave = true
+		}
+		if m.saving {
+			m.ctlQueuedSaves = append(m.ctlQueuedSaves, v.result)
+		} else {
+			m.ctlSaves = append(m.ctlSaves, v.result)
+		}
+		return m.requestSave()
+	case "reload", "reload!":
+		if v.cmd == "reload" && m.hasUnsavedChanges() {
+			v.result <- errors.New("not reloaded: the buffer has unsaved changes; write reload! to drop them")
+			return nil
+		}
+		m.ctlReloads = append(m.ctlReloads, v.result)
+		return m.reloadCmd()
+	}
+	v.result <- fmt.Errorf("unknown command %q; want save, save!, reload or reload!", v.cmd)
+	return nil
 }

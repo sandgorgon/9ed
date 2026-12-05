@@ -36,6 +36,7 @@ func (m *model) insertCard(idx, pos int) {
 	m.edited = shiftKeysForInsert(m.edited, idx)
 	m.noteEdited = shiftKeysForInsert(m.noteEdited, idx)
 	m.cursorPos = shiftKeysForInsert(m.cursorPos, idx)
+	m.refs = shiftRefs(m.refs, idx, 1)
 }
 
 // shiftKeysForInsert reindexes an index-keyed per-card map to account
@@ -151,6 +152,45 @@ func (m *model) removeCard(idx int) {
 	m.edited = shiftKeysForRemove(m.edited, idx)
 	m.noteEdited = shiftKeysForRemove(m.noteEdited, idx)
 	m.cursorPos = shiftKeysForRemove(m.cursorPos, idx)
+	m.refs = shiftRefs(m.refs, idx, -1)
+}
+
+// shiftRefs keeps a References result (refs[j] lists the cards that
+// mention card j) pointing at the same cards after a card is inserted
+// at idx (delta 1) or removed from idx (delta -1): the row for idx is
+// added or dropped, and every card index at or above it moves.
+func shiftRefs(refs [][]int, idx, delta int) [][]int {
+	if refs == nil {
+		return nil
+	}
+	move := func(list []int) []int {
+		var out []int
+		for _, i := range list {
+			switch {
+			case delta < 0 && i == idx:
+				continue
+			case i >= idx:
+				i += delta
+			}
+			out = append(out, i)
+		}
+		return out
+	}
+	var out [][]int
+	for j, list := range refs {
+		if j == idx {
+			if delta > 0 {
+				out = append(out, nil)
+			} else {
+				continue
+			}
+		}
+		out = append(out, move(list))
+	}
+	if delta > 0 && idx >= len(refs) {
+		out = append(out, nil)
+	}
+	return out
 }
 
 // shiftKeysForRemove is shiftKeysForInsert's inverse for removeCard:

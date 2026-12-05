@@ -1,7 +1,11 @@
 # Path resolution review (2026-12-04)
 
-Status: **awaiting decision** on the routing rule (Option A / B / C below).
-Nothing here is implemented yet.
+Status: **decided and implemented.** Option A was chosen on 2026-12-05
+and shipped in v0.16.0: a relative path is an OS path from the working
+directory, and an absolute path goes through 9sh's namespace only when
+its first element is there. See the README's "Namespace-aware file I/O"
+section and `cmd/9ed/paths.go`. The rest of this document is the review
+as written before the decision; its "today" describes v0.15.1.
 
 ## How 9ed handles paths today
 

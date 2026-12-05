@@ -1,0 +1,28 @@
+# Package manifest.
+name = "demo"
+version = "0.1.0"
+
+notes = """
+[not.a.table]
+still a string
+"""
+
+# Build settings.
+[build]
+target = "x86_64"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+list = [
+  ["a", "b"],
+  [1, 2]
+]
+
+[[bin]]
+name = "first"
+
+[[bin]]
+name = "second"
+
+[profile."release"]   # quoted part
+lto = true

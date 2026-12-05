@@ -23,12 +23,18 @@ import (
 // may be nil for a test that only exercises reads.
 func startTestServer(t *testing.T, view *bufferView, writes chan<- p9WriteMsg, gotos chan<- p9GotoMsg) *client.Client {
 	t.Helper()
+	return serveTestFS(t, &bufferFS{view: view, writes: writes, gotos: gotos})
+}
+
+// serveTestFS is startTestServer for a bufferFS built by the caller.
+func serveTestFS(t *testing.T, fs *bufferFS) *client.Client {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "test.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &server.Server{FS: &bufferFS{view: view, writes: writes, gotos: gotos}}
+	srv := &server.Server{FS: fs}
 	go srv.Serve(l)
 	t.Cleanup(func() { l.Close() })
 

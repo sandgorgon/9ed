@@ -40,7 +40,7 @@ import (
 
 // version is overridden at build time via -ldflags "-X main.version=vX.Y.Z"
 // (see .github/workflows/release.yml), matching 9sh's own convention —
-// "dev" for a plain `go build`/`go run`.
+// "dev" for a plain `go build`/`go run`; see versionString for `go install`.
 var version = "dev"
 
 // enableMouse/disableMouse turn on/off SGR mouse reporting (mode 1006)
@@ -68,6 +68,12 @@ running 9ed can also be jumped to a line from outside via its 9P
 server's writable /goto file, or from another instance via the buffer
 picker's plumb prompt (see below).
 
+Each running 9ed serves its buffer over 9P at
+$XDG_RUNTIME_DIR/9ed/<pid>.sock: /tag, /body (the whole file with
+unsaved edits), /cards/<n>/{title,lang,body} (body is writable),
+/goto, and /ctl, which takes save, save! (overwrite a file changed on
+disk), reload, or reload! (drop unsaved edits).
+
 Under a 9sh session started with -listen-unix ($_9SH_UNIX_SOCK), a
 relative path is still a file on disk, from the working directory
 (the one 9sh's cd() put you in). An absolute path whose first element
@@ -80,12 +86,15 @@ one-row-per-card outline instead):
   gg / G       first / last card
   {n}G         goto line n
   PgUp/PgDn    scroll a page (outline: move a page of cards)
-  /            search titles and bodies (regexp); ^r for replace
+  /            search titles and bodies (regexp; ignores case unless
+               the query has a capital); ^r for replace
   click        select and edit the clicked card
   wheel        scroll up/down
   v            switch between document and outline view
   enter        edit current card
   n            edit current card's note
+  N            list notes whose card was renamed away; enter attaches
+               one to the current card, d deletes it
   f            toggle 'todo' flag on current card
   r            toggle 'needs-review' flag on current card
   u            revert current card's unsaved body edits
@@ -95,7 +104,7 @@ one-row-per-card outline instead):
   o / O        insert card below / above
   b            list other running 9ed buffers
   l            list links in current card; enter to follow
-  ^o           back to the file a link was followed from
+  ^o           back to where a link was followed from
   t            toggle light/dark theme
   w            toggle line wrap
   ^s           save; if the file changed on disk since it was read,
@@ -135,7 +144,9 @@ Link picker (entered with 'l' from Nav):
   What 'l' finds: path.go:42, path.go#name, [text](target),
   "@see Name" / "ref: Name", and https://... URLs (listed, not opened).
   Bare paths count only if the file exists. In code files only
-  comments are scanned. ^o returns after a follow.
+  comments are scanned. After the links come the cards that mention
+  this one (its ↩ badge); enter jumps there. ^o returns after any
+  jump.
 
 Buffer picker (entered with 'b' from Nav):
   j/k, ↑/↓     move
@@ -154,7 +165,7 @@ func main() {
 // stop).
 func run() int {
 	if len(os.Args) == 2 && (os.Args[1] == "-version" || os.Args[1] == "--version") {
-		fmt.Println("9ed " + version)
+		fmt.Println("9ed " + versionString())
 		return 0
 	}
 	if len(os.Args) == 2 && (os.Args[1] == "-h" || os.Args[1] == "--help") {
@@ -162,6 +173,11 @@ func run() int {
 		return 0
 	}
 	if len(os.Args) > 2 {
+		if !strings.HasPrefix(os.Args[1], "-") {
+			// Each 9ed is one buffer (see buffers.go): another file is
+			// another 9ed, in its own terminal.
+			fmt.Fprintln(os.Stderr, "9ed: one file per 9ed — run a 9ed for each file, in its own terminal ('b' lists the others)")
+		}
 		fmt.Fprintln(os.Stderr, "usage: 9ed [file[:line] | dir]  (9ed -h for help)")
 		return 1
 	}
@@ -208,7 +224,9 @@ func run() int {
 
 	writes := make(chan p9WriteMsg)
 	gotos := make(chan p9GotoMsg)
+	ctls := make(chan p9CtlMsg)
 	m := newModel(loc.String(), src, seg, seg.Segment(src), writes, gotos)
+	m.ctls = ctls
 	m.loc = loc
 	// The .9an sidecar is optional and best-effort — no such file (the
 	// common case) or any read failure just means no notes for this
@@ -233,7 +251,7 @@ func run() int {
 	// The 9P surface is best-effort, not required to edit: a runtime
 	// dir we can't create/listen on (e.g. an unwritable $XDG_RUNTIME_DIR)
 	// degrades to "no scripting API this session," not a refusal to edit.
-	if stop, err := serveBuffer(m.view, m.loc, writes, gotos); err != nil {
+	if stop, err := serveBuffer(m.view, m.loc, writes, gotos, ctls); err != nil {
 		fmt.Fprintln(os.Stderr, "9ed: warning: 9p server disabled:", err)
 	} else {
 		defer stop()
@@ -312,6 +330,16 @@ func segmenterFor(path string) deck.Segmenter {
 		return deck.HaskellSegmenter{}
 	case ".kyu", ".ky":
 		return deck.KyuSegmenter{}
+	case ".py", ".pyi", ".pyw":
+		return deck.PythonSegmenter{}
+	case ".rs":
+		return deck.RustSegmenter{}
+	case ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
+		return deck.JSSegmenter{}
+	case ".yaml", ".yml":
+		return deck.YAMLSegmenter{}
+	case ".toml":
+		return deck.TOMLSegmenter{}
 	default:
 		return deck.PlainSegmenter{}
 	}
@@ -440,6 +468,16 @@ type model struct {
 	linkList     []linkEntry
 	linkCursor   int
 	linkStatus   string
+
+	// pickingOrphans/orphanList/orphanCursor/orphanStatus are the
+	// orphaned-note picker's state (orphans.go) — 'N' from Nav opens it.
+	// orphansEdited is set when one is deleted: a note change with no
+	// card to mark in noteEdited, still an unsaved change.
+	pickingOrphans bool
+	orphanList     []notes.Entry
+	orphanCursor   int
+	orphanStatus   string
+	orphansEdited  bool
 
 	// backStack is the cross-file link history (see links.go's
 	// followFileLink/goBack); Ctrl+O pops it. onPathChange, if set, is
@@ -589,6 +627,15 @@ type model struct {
 	// single-goroutine convention as writes.
 	gotos chan p9GotoMsg
 
+	// ctls is /ctl's Close-time commit (see fs9p.go's p9CtlMsg), read
+	// by Init's waitForP9Ctl Cmd — nil (never read) unless run() sets it.
+	// ctlSaves are the /ctl saves waiting on the save under way, and
+	// ctlQueuedSaves those waiting on the one queued behind it;
+	// ctlReloads wait on the reload under way. Each is answered when
+	// its save or reload finishes (see answerCtlSaves, applyReload).
+	ctls                                 chan p9CtlMsg
+	ctlSaves, ctlQueuedSaves, ctlReloads []chan<- error
+
 	// width is the terminal's column count, kept current by resizes
 	// (see navrow.go's waitForResize) so navView can fit each row to it.
 	// 0 means unknown — rows are then left whole, as in tests.
@@ -720,7 +767,7 @@ func (m *model) isDirty(i int) bool {
 // line's indicator) and Update's quit gate (confirmingQuit): quitting
 // with nothing dirty skips the confirmation entirely.
 func (m *model) hasUnsavedChanges() bool {
-	return len(m.edited) > 0 || len(m.noteEdited) > 0
+	return len(m.edited) > 0 || len(m.noteEdited) > 0 || m.orphansEdited
 }
 
 // tryQuit is the shared entry point for every quit key (Ctrl+Q, Nav's
@@ -833,7 +880,7 @@ func (m *model) statusBarNode(text string, fg cell.Style) tui.Node {
 }
 
 func (m *model) Init() tui.Cmd {
-	return tui.Batch(waitForP9Write(m.writes), waitForP9Goto(m.gotos), waitForResize(m.resizes))
+	return tui.Batch(waitForP9Write(m.writes), waitForP9Goto(m.gotos), waitForP9Ctl(m.ctls), waitForResize(m.resizes))
 }
 
 // WindowTitle implements tui.WindowTitler: the file being edited,
@@ -867,6 +914,17 @@ func waitForP9Write(writes <-chan p9WriteMsg) tui.Cmd {
 func waitForP9Goto(gotos <-chan p9GotoMsg) tui.Cmd {
 	return func() tui.Msg {
 		req, ok := <-gotos
+		if !ok {
+			return nil
+		}
+		return req
+	}
+}
+
+// waitForP9Ctl is waitForP9Write's counterpart for /ctl.
+func waitForP9Ctl(ctls <-chan p9CtlMsg) tui.Cmd {
+	return func() tui.Msg {
+		req, ok := <-ctls
 		if !ok {
 			return nil
 		}
@@ -946,6 +1004,9 @@ func (m *model) docMode() bool { return !m.outline && !m.searching }
 
 func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	defer m.syncDocScroll()
+	if m.updateOrphans(msg) {
+		return m, nil
+	}
 	switch v := msg.(type) {
 	case navMsg:
 		switch v {
@@ -1152,7 +1213,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	case startLinkPickerMsg:
 		m.cancelPendingNav()
 		m.pickingLinks = true
-		m.linkList = m.currentCardLinks()
+		m.linkList = append(m.currentCardLinks(), m.mentionEntries()...)
 		m.linkCursor = 0
 		m.linkStatus = ""
 
@@ -1275,6 +1336,9 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		m.goToLine(v.line)
 		v.result <- nil
 		return m, waitForP9Goto(m.gotos)
+
+	case p9CtlMsg:
+		return m, tui.Batch(m.applyCtl(v), waitForP9Ctl(m.ctls))
 
 	case startSearchMsg:
 		m.cancelPendingNav()
@@ -1500,8 +1564,8 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 				m.jumpToMatch(-1)
 				return m, nil
 			}
-			// Ctrl+O: back to the file a cross-file link was followed
-			// from (see links.go's goBack) — available here too, not
+			// Ctrl+O: back to where a link was followed from (see
+			// links.go's goBack) — available here too, not
 			// just in Nav, because a "file:line" link lands in Edit
 			// mode. Refused with unsaved changes, like following.
 			if v.Mod&input.ModCtrl != 0 && v.Rune == 'o' {
@@ -1574,6 +1638,10 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			// it from also hitting the bare-'t'/'q' checks below (e.g.
 			// 'q' backing out of the picker would otherwise quit 9ed
 			// entirely instead of just leaving the picker).
+			return m, nil
+		}
+		if m.pickingOrphans {
+			// Same dual-dispatch guard as the link picker's below.
 			return m, nil
 		}
 		if m.pickingLinks {
@@ -1650,6 +1718,8 @@ func (m *model) View() tui.Node {
 		return m.pickerView()
 	case m.pickingLinks:
 		return m.linkPickerView()
+	case m.pickingOrphans:
+		return m.orphanPickerView()
 	case m.replacing:
 		return m.replaceView()
 	case m.noteEditing:
@@ -1713,7 +1783,13 @@ func (m *model) navView() tui.Node {
 // full title in their place, since the hints are always one '?' away
 // and the title is otherwise unreadable.
 func (m *model) navStatusText(cursorTruncated bool) string {
-	head := fmt.Sprintf("%s%s  (%d cards)  —  ", m.path, m.dirtyMark(), len(m.cards))
+	head := fmt.Sprintf("%s%s  (%d cards)", m.path, m.dirtyMark(), len(m.cards))
+	if n := len(m.orphanedNotes()); n == 1 {
+		head += "  1 orphaned note (N)"
+	} else if n > 1 {
+		head += fmt.Sprintf("  %d orphaned notes (N)", n)
+	}
+	head += statusSep
 	if cursorTruncated {
 		return head + m.cards[m.cursor].Title
 	}
@@ -1976,6 +2052,7 @@ var helpSections = []helpSection{
 		{"enter", "edit card"},
 		{"o / O", "insert card below / above"},
 		{"n", "edit note"},
+		{"N", "orphaned notes: attach to this card / delete"},
 		{"f", "toggle todo flag"},
 		{"r", "toggle needs-review flag"},
 		{"u", "revert card"},
@@ -1985,7 +2062,7 @@ var helpSections = []helpSection{
 		{"/", "search"},
 		{"b", "buffer picker"},
 		{"l", "links in this card"},
-		{"^o", "back to previous file (after a link)"},
+		{"^o", "back to where a link was followed from"},
 		{"t", "toggle theme"},
 		{"w", "toggle line wrap"},
 		{"q", "quit"},
@@ -1995,7 +2072,7 @@ var helpSections = []helpSection{
 		{"esc", "back to nav"},
 		{"^up / ^down", "prev / next card"},
 		{"^n / ^p", "next / prev search match"},
-		{"^o", "back to previous file (after a link)"},
+		{"^o", "back to where a link was followed from"},
 		{"^w", "toggle line wrap"},
 		{"^c", "copy selection"},
 		{"^x", "cut selection"},
@@ -2020,7 +2097,7 @@ var helpSections = []helpSection{
 	}},
 	{"LINK PICKER (l)", [][2]string{
 		{"j/k, up/down", "move"},
-		{"enter", "follow"},
+		{"enter", "follow, or jump to a card that mentions this one"},
 		{"q", "back"},
 	}},
 	{"LINK FORMS (what 'l' finds)", [][2]string{
@@ -2035,6 +2112,13 @@ var helpSections = []helpSection{
 		{"in code files", "only comments are scanned, never code or strings"},
 		{"following", "opens in place (needs saved changes) or hands off to"},
 		{"", "another 9ed that has the file open; ^o returns"},
+		{"↩ mentioned in", "a card that mentions this one; enter jumps there"},
+	}},
+	{"ORPHANED NOTES (N)", [][2]string{
+		{"j/k, up/down", "move"},
+		{"enter", "attach to the current card"},
+		{"d", "delete"},
+		{"q", "back"},
 	}},
 	{"BUFFER PICKER (b)", [][2]string{
 		{"j/k, up/down", "move"},
@@ -2184,6 +2268,8 @@ func (m *model) listEvent(e input.Event) tui.Msg {
 		return startBufferPickerMsg{}
 	case ke.Rune == 'l':
 		return startLinkPickerMsg{}
+	case ke.Rune == 'N':
+		return startOrphanPickerMsg{}
 	case ke.Rune == 'o':
 		return insertBelow
 	case ke.Rune == 'O':

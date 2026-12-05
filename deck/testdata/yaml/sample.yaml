@@ -1,0 +1,18 @@
+# Service config.
+---
+name: web
+"quoted key": 1
+version: 2
+
+# Where it runs.
+servers:
+  - host: a.example
+    port: 80
+  - host: b.example
+description: |
+  A long description
+  over several lines.
+--- # second document
+- name: first
+  run: echo one
+- name: second

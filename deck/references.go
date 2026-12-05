@@ -33,8 +33,13 @@ func References(src []byte, cards []Card) [][]int {
 		}
 		re, ok := compiled[c.Name]
 		if !ok {
-			re = regexp.MustCompile(`\b` + regexp.QuoteMeta(c.Name) + `\b`)
+			// A name that isn't valid UTF-8 (a heading in a file that
+			// isn't) can't be a regexp, and has no references counted.
+			re, _ = regexp.Compile(`\b` + regexp.QuoteMeta(c.Name) + `\b`)
 			compiled[c.Name] = re
+		}
+		if re == nil {
+			continue
 		}
 		targets = append(targets, target{idx: j, re: re})
 	}

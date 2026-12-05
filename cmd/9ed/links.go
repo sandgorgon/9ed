@@ -6,7 +6,10 @@
 // this instance's file rather than spawning or switching to another.
 // Each cross-file jump pushes a frame on m.backStack; Ctrl+O pops it.
 // External URLs are listed (so the user can see they were recognized)
-// but not opened.
+// but not opened. After the card's own links come the cards that
+// mention this one (the ↩ badge's count; see deck.References), as
+// jumps within the file. Every jump the picker makes — within the file
+// or to another — pushes a frame on m.backStack.
 //
 // If another 9ed instance already has the target file open, the link is
 // handed off to it instead (its /goto, the same path the buffer picker
@@ -77,6 +80,7 @@ const (
 type linkEntry struct {
 	link   deck.Link
 	action linkAction
+	refBy  bool   // a card that mentions the current one, not a link in it
 	card   int    // for linkToCard
 	line   int    // for linkToLine
 	note   string // for linkNoAction: why it can't be followed
@@ -165,6 +169,31 @@ func (m *model) currentCardLinks() []linkEntry {
 	return out
 }
 
+// mentionEntries lists the cards that mention the current one, from
+// the buffer's current text (so unsaved edits count), as picker rows.
+func (m *model) mentionEntries() []linkEntry {
+	if len(m.cards) == 0 {
+		return nil
+	}
+	var text []byte
+	cards := make([]deck.Card, len(m.cards))
+	for i, c := range m.cards {
+		start := len(text)
+		text = append(text, m.cardBody(i)...)
+		c.Span = [2]int{start, len(text)}
+		cards[i] = c
+	}
+	refs := deck.References(text, cards)
+	if m.cursor >= len(refs) {
+		return nil
+	}
+	var out []linkEntry
+	for _, i := range refs[m.cursor] {
+		out = append(out, linkEntry{link: deck.Link{Text: refGlyph + " mentioned in"}, action: linkToCard, card: i, refBy: true})
+	}
+	return out
+}
+
 // describeLink renders an entry's destination for the picker row.
 func (m *model) describeLink(e linkEntry) string {
 	switch e.action {
@@ -190,9 +219,12 @@ func (m *model) describeLink(e linkEntry) string {
 func (m *model) linkHint(e linkEntry) string {
 	switch e.action {
 	case linkToCard:
-		return "enter jumps to that card in this file"
+		if e.refBy {
+			return "this card is mentioned there — enter jumps to it (^o returns)"
+		}
+		return "enter jumps to that card in this file (^o returns)"
 	case linkToLine:
-		return "enter jumps to that line in this file"
+		return "enter jumps to that line in this file (^o returns)"
 	case linkToFile:
 		return "enter opens that file (needs saved changes; ^o returns)"
 	}
@@ -216,10 +248,12 @@ func (m *model) followLink() tui.Cmd {
 	switch e.action {
 	case linkToCard:
 		m.pickingLinks = false
+		m.backStack = append(m.backStack, fileFrame{loc: m.loc, cursor: m.cursor})
 		m.cursor = e.card
 		m.gotoLineCursor = nil
 	case linkToLine:
 		m.pickingLinks = false
+		m.backStack = append(m.backStack, fileFrame{loc: m.loc, cursor: m.cursor})
 		m.goToLine(e.line)
 	case linkToFile:
 		return m.followFileLink(e.link, true)
@@ -428,6 +462,13 @@ func (m *model) goBack() {
 		return
 	}
 	f := m.backStack[len(m.backStack)-1]
+	if f.loc == m.loc {
+		// A jump within this file: just move back.
+		m.backStack = m.backStack[:len(m.backStack)-1]
+		m.cursor = min(f.cursor, max(len(m.cards)-1, 0))
+		m.gotoLineCursor = nil
+		return
+	}
 	src, err := f.loc.fsys().ReadFile(f.loc.path)
 	if err != nil {
 		m.notice = "can't go back: " + err.Error()
@@ -470,6 +511,7 @@ func (m *model) openFile(loc location, src []byte, seg deck.Segmenter, cards []d
 	m.editing, m.noteEditing = false, false
 	m.searching, m.query, m.activeSearch = false, "", ""
 	m.edited, m.noteEdited, m.cursorPos = nil, nil, nil
+	m.orphansEdited, m.pickingOrphans = false, false
 	m.gotoLineCursor = nil
 	m.jumpGen++
 	m.saveErr = ""
@@ -516,7 +558,7 @@ func (m *model) linkPickerView() tui.Node {
 		return m.linkPickerKeyEvent(ke)
 	})
 
-	status := fmt.Sprintf("links in this card: %d", len(m.linkList))
+	status := "no links in this card, and no card mentions it"
 	if m.linkCursor >= 0 && m.linkCursor < len(m.linkList) {
 		status = fmt.Sprintf("link %d/%d: %s", m.linkCursor+1, len(m.linkList), m.linkHint(m.linkList[m.linkCursor]))
 	}

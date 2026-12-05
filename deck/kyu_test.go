@@ -2,6 +2,7 @@ package deck
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -138,4 +139,29 @@ func TestKyuSegmenterGolden(t *testing.T) {
 	cards := KyuSegmenter{}.Segment(src)
 	assertCoverage(t, src, cards)
 	golden(t, "kyu_sample", cards)
+}
+
+// TestKyuCardsStartAtLineStarts: statements sharing a line stay in one
+// card, and indentation goes with the statement after it, so every card
+// but the last ends with a newline (which editing and saving rely on).
+func TestKyuCardsStartAtLineStarts(t *testing.T) {
+	cases := []struct {
+		src   string
+		cards []string
+	}{
+		{"a := 1; b := 2\nc := 3\n", []string{"a := 1; b := 2\n", "c := 3\n"}},
+		{"  x := 1\ny := 2\n", []string{"  x := 1\n", "y := 2\n"}},
+		{"x := 1 # c\ny := 2", []string{"x := 1 # c\n", "y := 2"}},
+	}
+	for _, c := range cases {
+		cards := KyuSegmenter{}.Segment([]byte(c.src))
+		assertCoverage(t, []byte(c.src), cards)
+		var got []string
+		for _, card := range cards {
+			got = append(got, c.src[card.Span[0]:card.Span[1]])
+		}
+		if strings.Join(got, "|") != strings.Join(c.cards, "|") {
+			t.Errorf("Segment(%q) = %q, want %q", c.src, got, c.cards)
+		}
+	}
 }
