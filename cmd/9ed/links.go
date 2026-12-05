@@ -443,7 +443,10 @@ func readNotes(path string) *notes.Sidecar {
 func (m *model) openFile(path string, src []byte, seg deck.Segmenter, cards []deck.Card) {
 	m.cancelPendingNav()
 	m.path, m.src, m.seg, m.cards = path, src, seg, cards
+	m.fileGen++ // a save still running for the old file is now stale
+	m.saveQueued = false
 	m.cursor = 0
+	m.docTop, m.docCursor = 0, -1 // the document view starts at the first card
 	m.editing, m.noteEditing = false, false
 	m.searching, m.query, m.activeSearch = false, "", ""
 	m.edited, m.noteEdited, m.cursorPos = nil, nil, nil

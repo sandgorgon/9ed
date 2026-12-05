@@ -279,7 +279,11 @@ func trimBlankEdges(lines []string) []string {
 // order they were toggled in), then its body, and a single blank line
 // separating it from the next entry. The result always ends in exactly
 // one trailing newline, and is itself valid markdown (see Parse).
+// Nil-safe, like Get: a nil Sidecar marshals to nothing.
 func (s *Sidecar) Marshal() []byte {
+	if s == nil {
+		return nil
+	}
 	var b strings.Builder
 	for i, e := range s.entries {
 		if i > 0 {

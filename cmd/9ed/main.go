@@ -476,6 +476,14 @@ type model struct {
 
 	saveErr string // last save's error, if any; cleared by the next successful save
 
+	// saving is true while a save Cmd is running, and saveQueued when
+	// another Ctrl+S arrived meanwhile (see requestSave). fileGen counts
+	// files opened in this process (see openFile); a save result from
+	// an earlier file is ignored (see applySaveDone).
+	saving     bool
+	saveQueued bool
+	fileGen    int
+
 	// notesFile holds this file's .9an sidecar (see package notes) —
 	// always non-nil, empty when no sidecar exists yet. Loaded once at
 	// startup (see run()); noteView's OnChange (see noteChangedMsg)
@@ -1241,21 +1249,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		}
 
 	case saveDoneMsg:
-		if v.err != nil {
-			m.saveErr = v.err.Error()
-			m.quitAfterSave = false
-			break
-		}
-		m.saveErr = ""
-		m.src, m.cards, m.edited, m.noteEdited, m.cursorPos = v.src, v.cards, nil, nil, nil
-		m.refs = deck.References(m.src, m.cards)
-		if m.cursor >= len(m.cards) {
-			m.cursor = max(len(m.cards)-1, 0)
-		}
-		m.view.publish(m.path, m.src, m.cards, m.edited)
-		if m.quitAfterSave {
-			return m, tui.Quit()
-		}
+		return m, m.applySaveDone(v)
 
 	case input.KeyEvent:
 		// A notice (see model.notice) lives until the next keypress —
@@ -1272,7 +1266,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			case v.Rune == 's' || (v.Mod&input.ModCtrl != 0 && v.Rune == 's'):
 				m.confirmingQuit = false
 				m.quitAfterSave = true
-				return m, m.saveCmd()
+				return m, m.requestSave()
 			case v.Rune == 'q' || v.Rune == 'y' || (v.Mod&input.ModCtrl != 0 && v.Rune == 'q'):
 				return m, tui.Quit()
 			case (v.Key == input.KeyEsc && v.Mod == 0) || v.Rune == 'n':
@@ -1299,7 +1293,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// so it's a no-op there, never a stray inserted character.
 		if v.Mod&input.ModCtrl != 0 && v.Rune == 's' {
 			m.cancelPendingNav()
-			return m, m.saveCmd()
+			return m, m.requestSave()
 		}
 		if m.replacing {
 			// No focused widget renders here (see replaceView's doc

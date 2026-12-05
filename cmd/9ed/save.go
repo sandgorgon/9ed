@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -46,10 +47,78 @@ func (m *model) reassemble() []byte {
 // saveDoneMsg reports the outcome of a save Cmd (see saveCmd): either
 // the freshly written+resegmented state to adopt, or an error to
 // surface without touching any existing state.
+//
+// gen is m.fileGen when the save started: a result for a file that has
+// since been replaced (a link followed, Ctrl+O) is ignored rather than
+// adopted, or the old file's content would become the new file's. path
+// names that file, for reporting such a stale failure. notes is the
+// sidecar as it stood when the save started, written or not, so Update
+// can tell whether a note changed while the save ran (see
+// applySaveDone).
 type saveDoneMsg struct {
+	gen   int
+	path  string
 	src   []byte
+	notes []byte
 	cards []deck.Card
 	err   error
+}
+
+// requestSave is how Update starts a save: at most one runs at a time.
+// A save requested while one is still running is queued and started
+// when that one finishes (see applySaveDone), so two writes of the same
+// file can never land in the wrong order and leave the older content
+// on disk.
+func (m *model) requestSave() tui.Cmd {
+	if m.saving {
+		m.saveQueued = true
+		return nil
+	}
+	m.saving = true
+	return m.saveCmd()
+}
+
+// applySaveDone handles a finished save. A failure leaves every edit in
+// place. A success adopts the saved content as the new baseline — but
+// only if the buffer still matches what was saved: anything typed (or
+// written over 9P) while the save ran isn't on disk, so clearing it
+// would lose it. In that case the edits stay as they are, still marked
+// unsaved, and the next Ctrl+S writes them.
+func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
+	m.saving = false
+	var next tui.Cmd
+	if m.saveQueued {
+		m.saveQueued = false
+		next = m.requestSave()
+	}
+
+	if v.gen != m.fileGen {
+		if v.err != nil {
+			m.notice = fmt.Sprintf("earlier save of %s failed: %v", v.path, v.err)
+		}
+		return next
+	}
+	if v.err != nil {
+		m.saveErr = v.err.Error()
+		m.quitAfterSave = false
+		return next
+	}
+	m.saveErr = ""
+	if !bytes.Equal(m.reassemble(), v.src) || !bytes.Equal(m.notesFile.Marshal(), v.notes) {
+		m.notice = "saved — changes made while saving are still unsaved"
+		m.quitAfterSave = false
+		return next
+	}
+	m.src, m.cards, m.edited, m.noteEdited, m.cursorPos = v.src, v.cards, nil, nil, nil
+	m.refs = deck.References(m.src, m.cards)
+	if m.cursor >= len(m.cards) {
+		m.cursor = max(len(m.cards)-1, 0)
+	}
+	m.view.publish(m.path, m.src, m.cards, m.edited)
+	if m.quitAfterSave && next == nil {
+		return tui.Quit()
+	}
+	return next
 }
 
 // saveCmd reassembles the current deck and marshals the note sidecar
@@ -65,17 +134,16 @@ type saveDoneMsg struct {
 func (m *model) saveCmd() tui.Cmd {
 	path := m.path
 	seg := m.seg
+	gen := m.fileGen
 	newSrc := m.reassemble()
 
 	writeSidecar := len(m.noteEdited) > 0
-	var sidecar []byte
-	if writeSidecar {
-		sidecar = m.notesFile.Marshal()
-	}
+	sidecar := m.notesFile.Marshal()
 
 	return func() tui.Msg {
+		fail := func(err error) tui.Msg { return saveDoneMsg{gen: gen, path: path, err: err} }
 		if err := atomicWrite(path, newSrc); err != nil {
-			return saveDoneMsg{err: err}
+			return fail(err)
 		}
 		// The source is already safely on disk by this point even if
 		// the sidecar write below fails — only the note side would
@@ -90,10 +158,10 @@ func (m *model) saveCmd() tui.Cmd {
 				err = atomicWrite(notes.SidecarPath(path), sidecar)
 			}
 			if err != nil {
-				return saveDoneMsg{err: err}
+				return fail(err)
 			}
 		}
-		return saveDoneMsg{src: newSrc, cards: seg.Segment(newSrc)}
+		return saveDoneMsg{gen: gen, path: path, src: newSrc, notes: sidecar, cards: seg.Segment(newSrc)}
 	}
 }
 
