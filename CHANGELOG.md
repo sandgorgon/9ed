@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.16.0 - 2026-12-05
+
+- **Changed: which file a path names under 9sh.** A relative path is
+  now always a file on disk, taken from the working directory, so
+  after `cd("sub")` in 9sh, `9ed foo.go` opens `sub/foo.go`. Before, it
+  went through 9sh's `/local`, which stays at 9sh's launch directory,
+  and opened the launch directory's `foo.go`. An absolute path goes
+  through 9sh's namespace when its first element is there (`/local`,
+  `/p`, ...) and is a file on disk otherwise. 9ed no longer tries the
+  namespace first and falls back to the disk. Relative links in a file
+  are taken from that file's directory, on the same side. If
+  `$_9SH_UNIX_SOCK` is set but 9sh doesn't answer, 9ed says so and
+  treats every path as a file on disk.
+- `Ctrl+S` no longer overwrites a file that changed on disk since 9ed
+  read it. It writes nothing and says so on the status line; `Ctrl+S`
+  again overwrites it. `Ctrl+L` reloads the file from disk (refused
+  with unsaved edits, unless a save just found the file changed).
+- Saving a symlink writes the file it points to. Before, the link was
+  replaced with a regular file.
+- Edits made while a save is still writing are no longer marked saved
+  when it finishes, and a save that finishes after you've moved to
+  another file no longer changes that file's state. A second `Ctrl+S`
+  during a save waits for it instead of writing at the same time.
+- Two cards with the same kind and title (two `## Notes` sections, say)
+  now keep separate notes and flags. The second is stored as
+  `func#2`-style in the `.9an` file; existing files read as before.
+- Following a link to a file another 9ed has open now names the file
+  as well as the line, so an instance that has since moved to another
+  file refuses the jump and the link opens here instead. A second
+  `Enter` while one is under way does nothing. A file on disk is
+  handed off across 9sh sessions; a namespace file only within the
+  same session.
+- A 9P write to `/cards/<n>/body` or `/goto` that arrives after the
+  buffer switched files is refused instead of applied to the new file.
+- Notices, a failed save's error and the disk-change warning now show
+  before the status line's key list. They were after it and were cut
+  off on terminals narrower than the key list.
+- The directory browser stops at a namespace top-level directory (like
+  `/local`) instead of offering an unusable namespace root, and lands
+  on the directory you came from when going up.
+- `9ed missing-dir/new.go` now fails with "no such directory" instead
+  of opening a buffer that can't be saved.
+- Upgrades 9sh to v0.22.1.
+
 ## 0.15.1 - 2026-12-05
 
 - The window title is now named through `tui` v0.18.0's `WindowTitler`,
