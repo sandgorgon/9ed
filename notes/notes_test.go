@@ -138,6 +138,9 @@ func TestNilSidecarIsSafeToRead(t *testing.T) {
 	if body, ok := s.Get("func", "Foo"); ok || body != "" {
 		t.Errorf("nil.Get(func, Foo) = %q, %v, want \"\", false", body, ok)
 	}
+	if got := s.Marshal(); len(got) != 0 {
+		t.Errorf("nil.Marshal() = %q, want nothing", got)
+	}
 }
 
 func TestMarshalEmptySidecar(t *testing.T) {
