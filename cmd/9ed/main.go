@@ -409,11 +409,7 @@ type model struct {
 	// line, cleared by the next keypress.
 	backStack    []fileFrame
 	onPathChange func(path string)
-
-	// shownTitle is the window title last sent to the terminal; see
-	// windowTitle and Update.
-	shownTitle string
-	notice     string
+	notice       string
 
 	// activeSearch is the last *committed* search pattern (m.query at the
 	// moment Enter confirmed it), kept around after m.searching goes
@@ -744,14 +740,14 @@ func (m *model) statusBarNode(text string, fg cell.Style) tui.Node {
 }
 
 func (m *model) Init() tui.Cmd {
-	m.shownTitle = m.windowTitle()
-	return tui.Batch(waitForP9Write(m.writes), waitForP9Goto(m.gotos), waitForResize(m.resizes), tui.SetTitle(m.shownTitle))
+	return tui.Batch(waitForP9Write(m.writes), waitForP9Goto(m.gotos), waitForResize(m.resizes))
 }
 
-// windowTitle is what the terminal's window title should say: the file
-// being edited, marked the same way the status line marks unsaved work.
-// tui.App.Run restores the terminal's previous title when 9ed exits.
-func (m *model) windowTitle() string {
+// WindowTitle implements tui.WindowTitler: the file being edited,
+// marked the same way the status line marks unsaved work. tui.App.Run
+// writes it whenever it changes, and restores the terminal's previous
+// title when 9ed exits.
+func (m *model) WindowTitle() string {
 	return "9ed: " + filepath.Base(m.path) + m.dirtyMark()
 }
 
@@ -855,21 +851,7 @@ type revertMsg struct{}
 // outline — which search always uses (see docview.go).
 func (m *model) docMode() bool { return !m.outline && !m.searching }
 
-// Update handles msg (see update), then sends the terminal a new window
-// title if the file or its unsaved state changed.
 func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
-	if m.shownTitle == "" {
-		m.shownTitle = m.windowTitle() // what Init set
-	}
-	next, cmd := m.update(msg)
-	if t := m.windowTitle(); t != m.shownTitle {
-		m.shownTitle = t
-		cmd = tui.Batch(cmd, tui.SetTitle(t))
-	}
-	return next, cmd
-}
-
-func (m *model) update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	defer m.syncDocScroll()
 	switch v := msg.(type) {
 	case navMsg:

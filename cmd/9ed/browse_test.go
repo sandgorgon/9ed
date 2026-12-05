@@ -107,11 +107,11 @@ func TestBrowseModelDescend(t *testing.T) {
 	mm, cmd := m.Update(browseEnterMsg{})
 	m = mm.(*browseModel)
 	// The only Cmd is the window title naming the new directory: no quit.
-	if title, ok := titleSet(cmd); !ok || title != "9ed: browsing beta/" {
-		t.Errorf("descending set title %q (%v), want \"9ed: browsing beta/\"", title, ok)
+	if cmd != nil {
+		t.Error("Update returned a non-nil Cmd descending into a directory, want nil (no quit)")
 	}
-	if b, ok := cmd().(tui.BatchMsg); !ok || len(b) != 1 {
-		t.Errorf("descending produced %#v, want just the title Cmd (no quit)", cmd())
+	if got := m.WindowTitle(); got != "9ed: browsing beta/" {
+		t.Errorf("WindowTitle = %q, want \"9ed: browsing beta/\"", got)
 	}
 	if m.cwd != filepath.Join(root, "beta") {
 		t.Errorf("cwd = %q, want %q", m.cwd, filepath.Join(root, "beta"))
