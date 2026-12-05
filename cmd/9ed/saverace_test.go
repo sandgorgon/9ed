@@ -172,3 +172,33 @@ func TestStaleSaveFailureNotBlamedOnNewFile(t *testing.T) {
 		t.Error("the old file's failed save wasn't reported at all")
 	}
 }
+
+// TestP9RequestsForAnEarlierFileAreRefused: a 9P write or /goto checked
+// against one file but applied after the buffer switched to another is
+// refused instead of landing in the wrong file.
+func TestP9RequestsForAnEarlierFileAreRefused(t *testing.T) {
+	m, _ := saveTestModel(t, "a.md", "# A\n\nalpha\n")
+	gen := m.fileGen
+	src := []byte("# B\n\nbeta\n")
+	m.openFile(resolveArg("b.md"), src, deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment(src))
+
+	result := make(chan error, 1)
+	m, _ = update(t, m, p9WriteMsg{gen: gen, cardIdx: 0, content: []byte("# A\n\nfrom a script\n"), result: result})
+	if err := <-result; err == nil {
+		t.Error("a write meant for a.md was applied to b.md")
+	}
+	if m.hasUnsavedChanges() {
+		t.Error("b.md was edited by a write meant for a.md")
+	}
+
+	m.cursor = 0
+	m, _ = update(t, m, p9GotoMsg{gen: gen, line: 3, result: result})
+	if err := <-result; err == nil || m.editing {
+		t.Errorf("a jump meant for a.md was applied to b.md (err %v)", err)
+	}
+
+	m, _ = update(t, m, p9WriteMsg{gen: m.fileGen, cardIdx: 0, content: []byte("# B\n\nok\n"), result: result})
+	if err := <-result; err != nil {
+		t.Errorf("a write for the open file was refused: %v", err)
+	}
+}

@@ -77,7 +77,7 @@ func (m *model) abandonEmptyInsert() {
 	if m.cursor >= len(m.cards) {
 		m.cursor = max(len(m.cards)-1, 0)
 	}
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 }
 
 // jumpCard moves the cursor by delta while staying in Edit mode —

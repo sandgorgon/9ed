@@ -209,7 +209,7 @@ func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
 	if m.cursor >= len(m.cards) {
 		m.cursor = max(len(m.cards)-1, 0)
 	}
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 	if m.quitAfterSave && next == nil {
 		return tui.Quit()
 	}

@@ -155,35 +155,37 @@ type bufferPlumbedMsg struct {
 
 // plumbBufferCmd dials pid's buffer and writes line to its /goto — same
 // "own goroutine via tui.Cmd" reasoning as inspectBufferCmd. A bare
-// line number is always accepted by /goto regardless of which file it
-// names (see plumb.go's parseGotoRequest) — there is no file-mismatch
-// concern here the way a CLI "path:line" would have, since the picker
-// already dialed the specific buffer the user chose.
+// line number is right here: the user picked this very buffer, so
+// whatever file it has open is the one meant.
 func plumbBufferCmd(pid, line int) tui.Cmd {
 	return func() tui.Msg {
-		c, root, err := dialBuffer(pid)
-		if err != nil {
-			return bufferPlumbedMsg{pid: pid, line: line, err: err}
-		}
-		defer c.Close()
-		f, err := root.Walk("goto")
-		if err != nil {
-			return bufferPlumbedMsg{pid: pid, line: line, err: err}
-		}
-		defer f.Clunk()
-		file, err := f.OpenFile(p9.OWRITE)
-		if err != nil {
-			return bufferPlumbedMsg{pid: pid, line: line, err: err}
-		}
-		if _, err := file.Write([]byte(strconv.Itoa(line))); err != nil {
-			file.Close()
-			return bufferPlumbedMsg{pid: pid, line: line, err: err}
-		}
-		if err := file.Close(); err != nil {
-			return bufferPlumbedMsg{pid: pid, line: line, err: err}
-		}
-		return bufferPlumbedMsg{pid: pid, line: line}
+		return bufferPlumbedMsg{pid: pid, line: line, err: writeGoto(pid, strconv.Itoa(line))}
 	}
+}
+
+// writeGoto writes req ("42", or "path:42", which the peer refuses
+// unless it has that file open — see gotoFile.Close) to pid's /goto,
+// blocking until the peer has applied or refused it.
+func writeGoto(pid int, req string) error {
+	c, root, err := dialBuffer(pid)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	f, err := root.Walk("goto")
+	if err != nil {
+		return err
+	}
+	defer f.Clunk()
+	file, err := f.OpenFile(p9.OWRITE)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write([]byte(req)); err != nil {
+		file.Close()
+		return err
+	}
+	return file.Close()
 }
 
 // bufferStatus is the picker's view of one inspected buffer — nil until

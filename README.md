@@ -391,10 +391,16 @@ below the root). The link can land on a line (`file:42`), a card
 (`file:Name`, `file#heading`), or the first card. Each jump pushes the
 file and card you left onto a back-stack; `Ctrl+O` in Nav mode pops it.
 
-Under a 9sh session (`-listen-unix`), a hand-off only goes to instances
-started under the **same** namespace (each instance's discovery file
-records its `$_9SH_UNIX_SOCK`) — `/p` is a bind that another session
-may resolve differently. A link's path is placed the same way a
+A file in 9sh's namespace is only handed off to an instance started
+under the **same** namespace (its discovery file records that
+namespace's `$_9SH_UNIX_SOCK`) — `/p` is a bind that another session
+may resolve differently. A file on disk is the same file for every
+instance, so it's handed off whichever session each runs in. The
+hand-off names the file as well as the line, so an instance that has
+since moved to another file refuses it, and the link opens here
+instead. A second `Enter` while a hand-off is under way does nothing,
+and if you leave the picker before the other instance answers, a
+failed hand-off is only reported, not followed here. A link's path is placed the same way a
 command-line path is (see [Namespace-aware file
 I/O](#namespace-aware-file-io)), except that a relative one is taken
 from the file it's in: a link in `/p/docs/a.md` to `b.md` means
@@ -500,7 +506,13 @@ A running 9ed can also be plumbed into from outside: its 9P surface
 still single-buffer, so it can never switch files — a mismatched path
 is rejected with a clear error rather than silently ignored, so a
 caller (a build script, another namespace client) can tell "jumped"
-from "rejected."
+from "rejected." `path` is placed by the same rule as a command-line
+path (see [Namespace-aware file I/O](#namespace-aware-file-io)), and a
+relative one is taken from the receiving 9ed's working directory, so
+an absolute path is the reliable form. A write to `/cards/<n>/body` or
+`/goto` that lands after the buffer has switched files (a link
+followed, `Ctrl+O`) is rejected too, rather than applied to the new
+file.
 
 ## Directory browsing
 

@@ -225,16 +225,16 @@ func run() int {
 	if hasLine {
 		m.goToLine(targetLine)
 	}
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 
 	// The 9P surface is best-effort, not required to edit: a runtime
 	// dir we can't create/listen on (e.g. an unwritable $XDG_RUNTIME_DIR)
 	// degrades to "no scripting API this session," not a refusal to edit.
-	if stop, err := serveBuffer(m.view, m.loc.path, writes, gotos); err != nil {
+	if stop, err := serveBuffer(m.view, m.loc, writes, gotos); err != nil {
 		fmt.Fprintln(os.Stderr, "9ed: warning: 9p server disabled:", err)
 	} else {
 		defer stop()
-		m.onPathChange = func(l location) { updateDiscovery(l.path) }
+		m.onPathChange = updateDiscovery
 	}
 
 	app := tui.NewApp(m, 80, 24)
@@ -447,6 +447,13 @@ type model struct {
 	backStack    []fileFrame
 	onPathChange func(loc location)
 	notice       string
+
+	// handoffSeq numbers link hand-offs to other instances, and
+	// handoffPending is set while one awaits its reply (see
+	// finishHandoff): a second Enter doesn't send another, and a late
+	// reply to an old one is ignored.
+	handoffSeq     int
+	handoffPending bool
 
 	// activeSearch is the last *committed* search pattern (m.query at the
 	// moment Enter confirmed it), kept around after m.searching goes
@@ -693,7 +700,7 @@ func (m *model) revertCard(i int) {
 		return
 	}
 	delete(m.edited, i)
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 }
 
 // isDirty reports whether card i has an unsaved change — either its
@@ -1033,7 +1040,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 
 	case editChangedMsg:
 		m.setEdited(m.cursor, v.value)
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 
 	case cursorMovedMsg:
 		if m.cursorPos == nil {
@@ -1170,7 +1177,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		m.cursor = idx
 		m.editing = true
 		m.clearEditSelection()
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 
 	case copyCardMsg:
 		if len(m.cards) > 0 {
@@ -1189,7 +1196,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		if len(m.cards) > 0 {
 			m.setRegister(m.cardBody(m.cursor))
 			m.setEdited(m.cursor, "")
-			m.view.publish(m.path, m.src, m.cards, m.edited)
+			m.publish()
 		}
 
 	case pasteCardMsg:
@@ -1214,18 +1221,22 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		m.setEdited(idx, m.register)
 		m.editing = true
 		m.clearEditSelection()
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 
 	case selectionChangedMsg:
 		m.hasSel, m.selStart, m.selEnd = v.ok, v.start, v.end
 
 	case p9WriteMsg:
+		if v.gen != m.fileGen {
+			v.result <- fmt.Errorf("the buffer has since switched to %s; write not applied", m.path)
+			return m, waitForP9Write(m.writes)
+		}
 		if v.cardIdx < 0 || v.cardIdx >= len(m.cards) {
 			v.result <- fmt.Errorf("no such card %d", v.cardIdx)
 			return m, waitForP9Write(m.writes)
 		}
 		m.setEdited(v.cardIdx, string(v.content))
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 		v.result <- nil
 		return m, waitForP9Write(m.writes)
 
@@ -1241,6 +1252,10 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// m.replacing. goToLine itself never fails (an out-of-range line
 		// just clamps, matching {n}G's own behavior), so there's nothing
 		// for the result channel to report but success.
+		if v.gen != m.fileGen {
+			v.result <- fmt.Errorf("the buffer has since switched to %s; jump not applied", m.path)
+			return m, waitForP9Goto(m.gotos)
+		}
 		m.goToLine(v.line)
 		v.result <- nil
 		return m, waitForP9Goto(m.gotos)
