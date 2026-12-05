@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.2 - 2026-12-04
+
+- Upgrades `tui` to v0.17.0, which lets an app set the terminal's window
+  title. 9ed doesn't set one yet, so nothing changes in 9ed itself; this
+  keeps it on the same `tui` as 9sh and 9mux.
+
 ## 0.14.1 - 2026-12-04
 
 - Upgrades `tui` to v0.16.0, which lets an embedded terminal report its
