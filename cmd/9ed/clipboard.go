@@ -141,7 +141,7 @@ func (m *model) cutSelection() {
 	m.setCursorPos(m.cursor, start)
 	m.clearEditSelection()
 	m.jumpGen++
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 }
 
 // pasteAtCursor inserts the register's content at the current cursor
@@ -165,7 +165,7 @@ func (m *model) pasteAtCursor() {
 	m.setCursorPos(m.cursor, start+len([]rune(m.register)))
 	m.clearEditSelection()
 	m.jumpGen++
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 }
 
 // editClipboardKeyEvent handles Edit mode's Ctrl+C/Ctrl+X/Ctrl+V — see

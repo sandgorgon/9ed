@@ -25,7 +25,6 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -64,19 +63,4 @@ func parseGotoRequest(content string) (path string, line int, err error) {
 		return "", 0, fmt.Errorf("fs9p: goto: %q is not a line number or path:line", s)
 	}
 	return path, line, nil
-}
-
-// samePath reports whether a and b name the same file, comparing
-// cleaned absolute paths rather than raw strings — so "foo.go" and
-// "./foo.go" (or any other equivalent relative spelling) compare equal
-// when they're actually the same file. Falls back to a raw string
-// comparison if either fails to resolve (a Getwd failure), which can
-// only ever under-match, never wrongly report a match.
-func samePath(a, b string) bool {
-	aAbs, aErr := filepath.Abs(a)
-	bAbs, bErr := filepath.Abs(b)
-	if aErr != nil || bErr != nil {
-		return a == b
-	}
-	return aAbs == bAbs
 }

@@ -95,7 +95,7 @@ func (m *model) acceptReplace() {
 	m.setEdited(idx, newBody)
 	m.replaceCount++
 	m.replaceFrom = start + len([]rune(m.replaceWith))
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 	m.advanceReplace()
 }
 

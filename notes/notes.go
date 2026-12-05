@@ -7,6 +7,7 @@ package notes
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -24,6 +25,23 @@ func SidecarPath(path string) string {
 
 // key identifies which card a note belongs to.
 type key struct{ Kind, Title string }
+
+// KindFor returns the kind to key a card's note by when it is the nth
+// card (counting from 1) in its file with this kind and title. A title
+// alone doesn't identify a card — a Go file can have several
+// `func init()`, a Markdown file several "## Example" headings — so
+// every card after the first gets "#n" appended: "func#2". The first
+// keeps the bare kind, which is what every sidecar written before this
+// existed already uses. On disk it reads "# func#2: init()".
+//
+// Like a title, the count can go stale: adding an earlier card with the
+// same kind and title shifts which card a later note attaches to.
+func KindFor(kind string, n int) string {
+	if n <= 1 {
+		return kind
+	}
+	return kind + "#" + strconv.Itoa(n)
+}
 
 // entry is one note, in the order it appears in the sidecar file. Flags
 // is a set (the vocabulary — which names mean what — is entirely up to
@@ -279,7 +297,11 @@ func trimBlankEdges(lines []string) []string {
 // order they were toggled in), then its body, and a single blank line
 // separating it from the next entry. The result always ends in exactly
 // one trailing newline, and is itself valid markdown (see Parse).
+// Nil-safe, like Get: a nil Sidecar marshals to nothing.
 func (s *Sidecar) Marshal() []byte {
+	if s == nil {
+		return nil
+	}
 	var b strings.Builder
 	for i, e := range s.entries {
 		if i > 0 {

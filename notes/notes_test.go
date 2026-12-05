@@ -1,6 +1,9 @@
 package notes
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestSidecarPath(t *testing.T) {
 	if got := SidecarPath("foo.go"); got != "foo.go.9an" {
@@ -134,6 +137,9 @@ func TestNilSidecarIsSafeToRead(t *testing.T) {
 	}
 	if body, ok := s.Get("func", "Foo"); ok || body != "" {
 		t.Errorf("nil.Get(func, Foo) = %q, %v, want \"\", false", body, ok)
+	}
+	if got := s.Marshal(); len(got) != 0 {
+		t.Errorf("nil.Marshal() = %q, want nothing", got)
 	}
 }
 
@@ -284,5 +290,26 @@ func TestFlagsRoundTrip(t *testing.T) {
 	s := Parse([]byte(src))
 	if got := string(s.Marshal()); got != src {
 		t.Errorf("round trip mismatch:\ngot:\n%q\nwant:\n%q", got, src)
+	}
+}
+
+// TestKindForSeparatesDuplicateTitles: two cards with the same kind and
+// title get separate notes, and both survive a round trip to disk.
+func TestKindForSeparatesDuplicateTitles(t *testing.T) {
+	if got := KindFor("func", 1); got != "func" {
+		t.Errorf("KindFor(func, 1) = %q, want the bare kind", got)
+	}
+	s := New()
+	s.Set(KindFor("func", 1), "func init() {", "first")
+	s.Set(KindFor("func", 2), "func init() {", "second")
+
+	back := Parse(s.Marshal())
+	for n, want := range map[int]string{1: "first", 2: "second"} {
+		if body, ok := back.Get(KindFor("func", n), "func init() {"); !ok || body != want {
+			t.Errorf("occurrence %d after a round trip = %q, %v; want %q", n, body, ok, want)
+		}
+	}
+	if !strings.Contains(string(s.Marshal()), "# func#2: func init() {\n") {
+		t.Errorf("Marshal() = %q, want a \"# func#2: ...\" heading", s.Marshal())
 	}
 }

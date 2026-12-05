@@ -185,7 +185,7 @@ func TestFS9PGoto(t *testing.T) {
 	src := []byte("package foo\n\nfunc F() {}\n")
 	cards := deck.GoSegmenter{}.Segment(src)
 	view := &bufferView{}
-	view.publish("f.go", src, cards, nil)
+	view.publishFile(resolveArg("f.go"), 0, "f.go", src, cards, nil)
 
 	gotos := make(chan p9GotoMsg, 1)
 	received := runP9GotoConsumer(t, gotos)

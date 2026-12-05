@@ -85,11 +85,11 @@ func TestOpenFileResetsSoftWrapToFileTypeDefault(t *testing.T) {
 	m := softWrapTestModel()
 	m.softWrap = false // toggled off while on the Markdown file
 	src := []byte("package foo\n")
-	m.openFile("b.go", src, deck.GoSegmenter{}, deck.GoSegmenter{}.Segment(src))
+	m.openFile(resolveArg("b.go"), src, deck.GoSegmenter{}, deck.GoSegmenter{}.Segment(src))
 	if m.softWrap {
 		t.Error("b.go: softWrap = true, want the Go default (off)")
 	}
-	m.openFile("c.md", src, deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment(src))
+	m.openFile(resolveArg("c.md"), src, deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment(src))
 	if !m.softWrap {
 		t.Error("c.md: softWrap = false, want the Markdown default (on)")
 	}

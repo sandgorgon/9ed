@@ -11,8 +11,9 @@
 //
 // Every running buffer also serves its own state over 9P (see fs9p.go) —
 // a Unix-domain-socket server scriptable from kyu or any shell — and,
-// under a 9sh session started with -listen-unix, opens and saves through
-// that session's namespace instead of raw OS calls (see nsopen.go).
+// under a 9sh session started with -listen-unix, can open and save
+// files in that session's namespace (see paths.go for which paths go
+// there, and fsys.go for how).
 package main
 
 import (
@@ -23,6 +24,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sandgorgon/tui/cell"
 	"github.com/sandgorgon/tui/input"
@@ -66,10 +68,11 @@ running 9ed can also be jumped to a line from outside via its 9P
 server's writable /goto file, or from another instance via the buffer
 picker's plumb prompt (see below).
 
-Under a 9sh session started with -listen-unix, 9ed opens and saves
-through that session's namespace instead of raw OS calls, honoring
-any rebind the user has set up at /local ($_9SH_UNIX_SOCK; falls back
-to plain file I/O automatically outside 9sh, or if the dial fails).
+Under a 9sh session started with -listen-unix ($_9SH_UNIX_SOCK), a
+relative path is still a file on disk, from the working directory
+(the one 9sh's cd() put you in). An absolute path whose first element
+is in the session's namespace (/local, /p, ...) is opened and saved
+through the namespace; any other absolute path is a file on disk.
 
 Nav mode (every card in full, one after another; 'v' for a
 one-row-per-card outline instead):
@@ -95,7 +98,10 @@ one-row-per-card outline instead):
   ^o           back to the file a link was followed from
   t            toggle light/dark theme
   w            toggle line wrap
-  ^s           save
+  ^s           save; if the file changed on disk since it was read,
+               nothing is written and ^s again overwrites it
+  ^l           reload the file from disk (refused with unsaved edits,
+               unless a save just found the file changed)
   q, ^q        quit
 
 Edit mode:
@@ -117,7 +123,8 @@ Note mode (entered with 'n' from Nav):
 
 Browse mode (bare '9ed' or '9ed <dir>'):
   j/k, ↑/↓     move
-  enter        open file, or descend into directory
+  enter        open file, or go into directory
+  backspace    up a level (also h, ←)
   q, ^q        quit without opening anything
 
 Link picker (entered with 'l' from Nav):
@@ -155,76 +162,62 @@ func run() int {
 		return 0
 	}
 	if len(os.Args) > 2 {
-		fmt.Fprintln(os.Stderr, "usage: 9ed <file>")
+		fmt.Fprintln(os.Stderr, "usage: 9ed [file[:line] | dir]  (9ed -h for help)")
 		return 1
 	}
 
-	// Bare `9ed`, or `9ed <dir>`, browses instead of requiring an exact
-	// file path (backlog item 2) — see browse.go. The is-it-a-directory
-	// check is a plain os.Stat, a local, pre-namespace decision about how
-	// to interpret the CLI argument (nsRelPath itself already leans on
-	// plain os.Getwd/filepath.Abs the same way) — the *listing* once
-	// browsing starts still prefers 9sh's namespace (browse.go's listDir).
-	// A namespace rebind that made a path a directory only inside the
-	// namespace, while it's something else (or absent) on the real
-	// filesystem, is a known, accepted gap: routing 9ed's very first
-	// argument can't itself depend on a namespace dial without adding one
-	// unconditionally to every plain single-file invocation too.
-	var path string
+	// Bare `9ed`, or `9ed <dir>`, browses (see browse.go). The argument
+	// becomes a location first (see paths.go), so a namespace path like
+	// /p is a directory here exactly when the namespace says so.
+	var loc location
+	var src []byte
 	var targetLine int
 	var hasLine bool
-	switch {
-	case len(os.Args) == 1:
-		chosen, ok := runBrowse(".")
+	if len(os.Args) == 1 {
+		chosen, data, code, ok := browseAndOpen(resolveArg("."))
 		if !ok {
-			return 0
+			return code
 		}
-		path = chosen
-	default:
-		// "foo.go:42" (see plumb.go's parseFileLine, item 3) opens at a
-		// specific line, the same convention grep/compilers use for
-		// their own output — pasting a build error's own "file:line" as
-		// the argument Just Works, no separate flag needed.
-		path, targetLine, hasLine = parseFileLine(os.Args[1])
-		if pathIsDir(path) { // namespace-aware: a bound path like /p isn't an OS dir
-			// A directory can't have a meaningful line target — an
-			// argument shaped like "somedir:42" is a nonsensical
-			// combination, not worth a dedicated error; targetLine is
-			// simply dropped along with the rest of the parse.
-			chosen, ok := runBrowse(path)
+		loc, src = chosen, data
+	} else {
+		// "foo.go:42" (see plumb.go's parseFileLine) opens at a line,
+		// the convention grep and compilers use for their own output.
+		var arg string
+		arg, targetLine, hasLine = parseFileLine(os.Args[1])
+		loc = resolveArg(arg)
+		info, err := loc.fsys().Stat(loc.path)
+		switch {
+		case err == nil && info.isDir:
+			// "somedir:42" has no meaningful line; it's dropped.
+			chosen, data, code, ok := browseAndOpen(loc)
 			if !ok {
-				return 0
+				return code
 			}
-			path, hasLine = chosen, false
+			loc, src, hasLine = chosen, data, false
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			fmt.Fprintln(os.Stderr, "9ed:", err)
+			return 1
+		default:
+			if src, err = readTarget(loc, arg); err != nil {
+				fmt.Fprintln(os.Stderr, "9ed:", err)
+				return 1
+			}
 		}
 	}
-
-	// Prefer 9sh's namespace when one is reachable (see nsopen.go): it
-	// honors any rebind the user has set up at /local, which raw OS
-	// calls would silently bypass. Outside 9sh, or under a 9sh that
-	// wasn't started with -listen-unix, nsReadFile always reports
-	// found=false and readFileNS falls back to the plain os.ReadFile 9ed
-	// has always used.
-	//
-	// A path that doesn't exist yet, namespace or OS, isn't an error —
-	// it's a new file: src stays nil (an empty buffer, the same shape an
-	// existing empty file already produces) and Save (atomicWrite)
-	// creates it for real.
-	src, err := readFileNS(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintln(os.Stderr, "9ed:", err)
-		return 1
-	}
-	seg := segmenterFor(path)
+	seg := segmenterFor(loc.path)
 
 	writes := make(chan p9WriteMsg)
 	gotos := make(chan p9GotoMsg)
-	m := newModel(path, src, seg, seg.Segment(src), writes, gotos)
+	m := newModel(loc.String(), src, seg, seg.Segment(src), writes, gotos)
+	m.loc = loc
 	// The .9an sidecar is optional and best-effort — no such file (the
-	// overwhelmingly common case today, since nothing writes one yet)
-	// or any read failure just means no notes for this file, not an
-	// error opening it.
-	m.notesFile = readNotes(path)
+	// common case) or any read failure just means no notes for this
+	// file, not an error opening it.
+	m.notesFile = readNotes(loc)
+	m.disk = statDisk(loc)
+	if os.Getenv(nsSockEnv) != "" && !namespace.available() {
+		m.notice = "9sh namespace unreachable — every path is an OS path"
+	}
 	// A second SIGWINCH watcher alongside tui.App's own (signal.Notify
 	// delivers to every registered channel): App resizes its frame
 	// buffer but never tells Update, and navView needs the width.
@@ -235,16 +228,16 @@ func run() int {
 	if hasLine {
 		m.goToLine(targetLine)
 	}
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 
 	// The 9P surface is best-effort, not required to edit: a runtime
 	// dir we can't create/listen on (e.g. an unwritable $XDG_RUNTIME_DIR)
 	// degrades to "no scripting API this session," not a refusal to edit.
-	if stop, err := serveBuffer(m.view, path, writes, gotos); err != nil {
+	if stop, err := serveBuffer(m.view, m.loc, writes, gotos); err != nil {
 		fmt.Fprintln(os.Stderr, "9ed: warning: 9p server disabled:", err)
 	} else {
 		defer stop()
-		m.onPathChange = func(p string) { updateDiscovery(p) }
+		m.onPathChange = updateDiscovery
 	}
 
 	app := tui.NewApp(m, 80, 24)
@@ -255,6 +248,49 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// readTarget reads the file at loc (typed as asTyped) to edit it. A
+// file that doesn't exist yet is a new, empty buffer that the first
+// save creates — but only in a directory that exists, so a mistyped
+// directory (`9ed srcc/`, `9ed srcc/foo.go`) is reported now, not when
+// that save fails.
+func readTarget(loc location, asTyped string) ([]byte, error) {
+	src, err := loc.fsys().ReadFile(loc.path)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return src, err
+	}
+	if strings.HasSuffix(asTyped, "/") {
+		return nil, fmt.Errorf("%s: no such directory", asTyped)
+	}
+	if info, derr := loc.fsys().Stat(loc.dir().path); derr != nil || !info.isDir {
+		return nil, fmt.Errorf("%s: no such directory", loc.dir())
+	}
+	return nil, nil
+}
+
+// browseAndOpen runs the directory browser from dir until a file that
+// can be opened is chosen. A file that can't be read sends the user
+// back to its directory's listing with the error, rather than ending
+// the program. ok=false means stop with exit status code: 0 when the
+// user quit the browser, 1 when the browser itself failed.
+func browseAndOpen(dir location) (loc location, src []byte, code int, ok bool) {
+	msg := ""
+	for {
+		chosen, picked, err := runBrowse(dir, msg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "9ed:", err)
+			return location{}, nil, 1, false
+		}
+		if !picked {
+			return location{}, nil, 0, false
+		}
+		data, err := readTarget(chosen, chosen.path)
+		if err == nil {
+			return chosen, data, 0, true
+		}
+		dir, msg = chosen.dir(), err.Error()
+	}
 }
 
 // segmenterFor picks a deck.Segmenter by file extension, falling back to
@@ -294,6 +330,10 @@ func segmenterFor(path string) deck.Segmenter {
 // are now fixed (tui v0.3.1 / v0.4.0); re-verified live before
 // re-landing this a third time.
 type model struct {
+	// loc is where the open file lives (see paths.go) — every read and
+	// write of it goes there. path is how it's shown: loc.String() for
+	// a file opened by link, or the path as typed on the command line.
+	loc   location
 	path  string
 	src   []byte // original file content, never mutated except by a completed Save
 	seg   deck.Segmenter
@@ -408,8 +448,15 @@ type model struct {
 	// one. notice is a one-line message appended to the Nav status
 	// line, cleared by the next keypress.
 	backStack    []fileFrame
-	onPathChange func(path string)
+	onPathChange func(loc location)
 	notice       string
+
+	// handoffSeq numbers link hand-offs to other instances, and
+	// handoffPending is set while one awaits its reply (see
+	// finishHandoff): a second Enter doesn't send another, and a late
+	// reply to an old one is ignored.
+	handoffSeq     int
+	handoffPending bool
 
 	// activeSearch is the last *committed* search pattern (m.query at the
 	// moment Enter confirmed it), kept around after m.searching goes
@@ -475,6 +522,22 @@ type model struct {
 	selEnd   int
 
 	saveErr string // last save's error, if any; cleared by the next successful save
+
+	// saving is true while a save Cmd is running, and saveQueued when
+	// another Ctrl+S arrived meanwhile (see requestSave). fileGen counts
+	// files opened in this process (see openFile); a save result from
+	// an earlier file is ignored (see applySaveDone).
+	saving     bool
+	saveQueued bool
+	fileGen    int
+
+	// disk is the open file's state on disk as of the last read or
+	// write (see diskState). A save that finds it changed writes
+	// nothing and sets diskConflict, which the status line reports
+	// until the next Ctrl+S (forceSave: overwrite) or Ctrl+L (reload).
+	disk         diskState
+	diskConflict bool
+	forceSave    bool
 
 	// notesFile holds this file's .9an sidecar (see package notes) —
 	// always non-nil, empty when no sidecar exists yet. Loaded once at
@@ -575,7 +638,7 @@ func (m *model) toggleSoftWrap() {
 func newModel(path string, src []byte, seg deck.Segmenter, cards []deck.Card, writes chan p9WriteMsg, gotos chan p9GotoMsg) *model {
 	theme := style.Default(style.DetectAppearance(os.Getenv))
 	return &model{
-		path: path, src: src, seg: seg, cards: cards, theme: theme,
+		loc: resolveArg(path), path: path, src: src, seg: seg, cards: cards, theme: theme,
 		view: &bufferView{}, writes: writes, gotos: gotos,
 		notesFile: notes.New(),
 		refs:      deck.References(src, cards),
@@ -640,7 +703,7 @@ func (m *model) revertCard(i int) {
 		return
 	}
 	delete(m.edited, i)
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 }
 
 // isDirty reports whether card i has an unsaved change — either its
@@ -683,6 +746,20 @@ func (m *model) dirtyMark() string {
 	return ""
 }
 
+// noteKind is the kind card i's note is keyed by in the sidecar: its
+// own Kind, numbered when earlier cards share its kind and title (see
+// notes.KindFor), so two `func init()` cards keep separate notes.
+func (m *model) noteKind(i int) string {
+	c := m.cards[i]
+	n := 1
+	for _, prev := range m.cards[:i] {
+		if prev.Kind == c.Kind && prev.Title == c.Title {
+			n++
+		}
+	}
+	return notes.KindFor(c.Kind, n)
+}
+
 // finalizeNoteEdit drops the current card's sidecar entry entirely if
 // editing left its note empty AND it has no flag set either — rather
 // than persisting a blank "# kind: title" header with nothing under it
@@ -694,8 +771,8 @@ func (m *model) dirtyMark() string {
 // body.
 func (m *model) finalizeNoteEdit() {
 	card := m.cards[m.cursor]
-	if !m.notesFile.Annotated(card.Kind, card.Title) {
-		m.notesFile.Delete(card.Kind, card.Title)
+	if !m.notesFile.Annotated(m.noteKind(m.cursor), card.Title) {
+		m.notesFile.Delete(m.noteKind(m.cursor), card.Title)
 	}
 }
 
@@ -704,23 +781,39 @@ func (m *model) finalizeNoteEdit() {
 // statusBarNode, whose StatusBar always overrides Bg with chromeBg
 // (theme.Border) regardless of what's set here, so only Fg matters.
 func (m *model) helpStyle() cell.Style {
-	if m.saveErr != "" {
+	if m.saveErr != "" || m.diskConflict {
 		return cell.Style{Fg: m.theme.Error}
 	}
 	return m.theme.ChromeText()
 }
 
-// statusLine appends the last save error (if any) to rest, so a failed
-// save is visible without a dedicated status area.
-func (m *model) statusLine(rest string) string {
+// statusLine adds the current messages — a notice, the last save's
+// error, a disk conflict — to a status line of the form
+// "<file and state>  —  <keys>". They go right after the file part,
+// before the key list: Nav's key list alone is wider than most
+// terminals, so anything after it would be cut off unseen.
+func (m *model) statusLine(text string) string {
+	var msgs string
 	if m.notice != "" {
-		rest += "  " + m.notice
+		msgs += "  " + m.notice
 	}
-	if m.saveErr != "" {
-		return rest + "  save failed: " + m.saveErr
+	switch {
+	case m.saveErr != "":
+		msgs += "  save failed: " + m.saveErr
+	case m.diskConflict:
+		msgs += "  not saved: file changed on disk — ^s: overwrite it   ^l: reload it (drops your edits)"
 	}
-	return rest
+	if msgs == "" {
+		return text
+	}
+	if head, keys, ok := strings.Cut(text, statusSep); ok {
+		return head + msgs + statusSep + keys
+	}
+	return text + msgs
 }
+
+// statusSep separates a status line's file part from its key list.
+const statusSep = "  —  "
 
 // chromeBg is the background shared by every mode's bottom status/help
 // bar and, in Edit mode, the line-number gutter (see editView) — the
@@ -963,7 +1056,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 
 	case editChangedMsg:
 		m.setEdited(m.cursor, v.value)
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 
 	case cursorMovedMsg:
 		if m.cursorPos == nil {
@@ -984,7 +1077,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 
 	case noteChangedMsg:
 		card := m.cards[m.cursor]
-		m.notesFile.Set(card.Kind, card.Title, v.value)
+		m.notesFile.Set(m.noteKind(m.cursor), card.Title, v.value)
 		if m.noteEdited == nil {
 			m.noteEdited = make(map[int]bool)
 		}
@@ -996,7 +1089,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// Save.
 		if len(m.cards) > 0 && m.cards[m.cursor].Kind != newCardKind {
 			card := m.cards[m.cursor]
-			m.notesFile.ToggleFlag(card.Kind, card.Title, v.flag)
+			m.notesFile.ToggleFlag(m.noteKind(m.cursor), card.Title, v.flag)
 			if m.noteEdited == nil {
 				m.noteEdited = make(map[int]bool)
 			}
@@ -1100,7 +1193,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		m.cursor = idx
 		m.editing = true
 		m.clearEditSelection()
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 
 	case copyCardMsg:
 		if len(m.cards) > 0 {
@@ -1119,7 +1212,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		if len(m.cards) > 0 {
 			m.setRegister(m.cardBody(m.cursor))
 			m.setEdited(m.cursor, "")
-			m.view.publish(m.path, m.src, m.cards, m.edited)
+			m.publish()
 		}
 
 	case pasteCardMsg:
@@ -1144,18 +1237,22 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		m.setEdited(idx, m.register)
 		m.editing = true
 		m.clearEditSelection()
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 
 	case selectionChangedMsg:
 		m.hasSel, m.selStart, m.selEnd = v.ok, v.start, v.end
 
 	case p9WriteMsg:
+		if v.gen != m.fileGen {
+			v.result <- fmt.Errorf("the buffer has since switched to %s; write not applied", m.path)
+			return m, waitForP9Write(m.writes)
+		}
 		if v.cardIdx < 0 || v.cardIdx >= len(m.cards) {
 			v.result <- fmt.Errorf("no such card %d", v.cardIdx)
 			return m, waitForP9Write(m.writes)
 		}
 		m.setEdited(v.cardIdx, string(v.content))
-		m.view.publish(m.path, m.src, m.cards, m.edited)
+		m.publish()
 		v.result <- nil
 		return m, waitForP9Write(m.writes)
 
@@ -1171,6 +1268,10 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// m.replacing. goToLine itself never fails (an out-of-range line
 		// just clamps, matching {n}G's own behavior), so there's nothing
 		// for the result channel to report but success.
+		if v.gen != m.fileGen {
+			v.result <- fmt.Errorf("the buffer has since switched to %s; jump not applied", m.path)
+			return m, waitForP9Goto(m.gotos)
+		}
 		m.goToLine(v.line)
 		v.result <- nil
 		return m, waitForP9Goto(m.gotos)
@@ -1241,21 +1342,10 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		}
 
 	case saveDoneMsg:
-		if v.err != nil {
-			m.saveErr = v.err.Error()
-			m.quitAfterSave = false
-			break
-		}
-		m.saveErr = ""
-		m.src, m.cards, m.edited, m.noteEdited, m.cursorPos = v.src, v.cards, nil, nil, nil
-		m.refs = deck.References(m.src, m.cards)
-		if m.cursor >= len(m.cards) {
-			m.cursor = max(len(m.cards)-1, 0)
-		}
-		m.view.publish(m.path, m.src, m.cards, m.edited)
-		if m.quitAfterSave {
-			return m, tui.Quit()
-		}
+		return m, m.applySaveDone(v)
+
+	case reloadedMsg:
+		m.applyReload(v)
 
 	case input.KeyEvent:
 		// A notice (see model.notice) lives until the next keypress —
@@ -1272,7 +1362,8 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			case v.Rune == 's' || (v.Mod&input.ModCtrl != 0 && v.Rune == 's'):
 				m.confirmingQuit = false
 				m.quitAfterSave = true
-				return m, m.saveCmd()
+				m.forceSave = m.diskConflict
+				return m, m.requestSave()
 			case v.Rune == 'q' || v.Rune == 'y' || (v.Mod&input.ModCtrl != 0 && v.Rune == 'q'):
 				return m, tui.Quit()
 			case (v.Key == input.KeyEsc && v.Mod == 0) || v.Rune == 'n':
@@ -1299,7 +1390,16 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		// so it's a no-op there, never a stray inserted character.
 		if v.Mod&input.ModCtrl != 0 && v.Rune == 's' {
 			m.cancelPendingNav()
-			return m, m.saveCmd()
+			// After a save found the file changed on disk, Ctrl+S
+			// again is the user saying "overwrite it anyway".
+			m.forceSave = m.diskConflict
+			return m, m.requestSave()
+		}
+		// Ctrl+L: reload the file from disk (see requestReload).
+		// Unclaimed by TextArea, and listEvent ignores Ctrl+letters.
+		if v.Mod&input.ModCtrl != 0 && v.Rune == 'l' {
+			m.cancelPendingNav()
+			return m, m.requestReload()
 		}
 		if m.replacing {
 			// No focused widget renders here (see replaceView's doc
@@ -1658,16 +1758,16 @@ const (
 func (m *model) cardBadges(i int) string {
 	c := m.cards[i]
 	badges := ""
-	if m.notesFile.HasFlag(c.Kind, c.Title, flagTodo) {
+	if m.notesFile.HasFlag(m.noteKind(i), c.Title, flagTodo) {
 		badges += "  " + todoGlyph
 	}
-	if m.notesFile.HasFlag(c.Kind, c.Title, flagNeedsReview) {
+	if m.notesFile.HasFlag(m.noteKind(i), c.Title, flagNeedsReview) {
 		badges += "  " + needsReviewGlyph
 	}
 	// Get's ok reports "an entry exists," which is now true for a
 	// flags-only, body-less entry too (see ToggleFlag) — the note glyph
 	// specifically needs a real, non-empty body.
-	if body, ok := m.notesFile.Get(c.Kind, c.Title); ok && body != "" {
+	if body, ok := m.notesFile.Get(m.noteKind(i), c.Title); ok && body != "" {
 		badges += "  " + noteGlyph
 	}
 	if i < len(m.refs) && len(m.refs[i]) > 0 {
@@ -1690,14 +1790,14 @@ func (m *model) cardBadgeStyle(i int) cell.Style {
 	theme := m.theme
 	c := m.cards[i]
 	switch {
-	case m.notesFile.HasFlag(c.Kind, c.Title, flagNeedsReview):
+	case m.notesFile.HasFlag(m.noteKind(i), c.Title, flagNeedsReview):
 		return cell.Style{Fg: theme.Warning}
-	case m.notesFile.HasFlag(c.Kind, c.Title, flagTodo):
+	case m.notesFile.HasFlag(m.noteKind(i), c.Title, flagTodo):
 		return cell.Style{Fg: theme.Accent}
 	case i < len(m.refs) && len(m.refs[i]) > 0:
 		return cell.Style{Fg: theme.Info}
 	default:
-		if body, ok := m.notesFile.Get(c.Kind, c.Title); ok && body != "" {
+		if body, ok := m.notesFile.Get(m.noteKind(i), c.Title); ok && body != "" {
 			return cell.Style{Fg: theme.Secondary}
 		}
 	}
@@ -1820,7 +1920,7 @@ func (m *model) editView() tui.Node {
 func (m *model) noteView() tui.Node {
 	theme := m.theme
 	card := m.cards[m.cursor]
-	body, _ := m.notesFile.Get(card.Kind, card.Title)
+	body, _ := m.notesFile.Get(m.noteKind(m.cursor), card.Title)
 
 	textarea := widget.TextArea(widget.TextAreaOptions{
 		Theme:    theme,
@@ -1862,7 +1962,8 @@ type helpSection struct {
 // not recomputed per frame.
 var helpSections = []helpSection{
 	{"GLOBAL (any mode)", [][2]string{
-		{"^s", "save"},
+		{"^s", "save (after \"file changed on disk\": overwrite it)"},
+		{"^l", "reload the file from disk (needs a saved buffer, or a disk conflict)"},
 		{"^q", "quit"},
 	}},
 	{"NAV (default view)", [][2]string{
@@ -2052,6 +2153,11 @@ func (m *model) listEvent(e input.Event) tui.Msg {
 	// letter plus ModCtrl, so Ctrl+O would otherwise match 'o' below.
 	case ke.Mod&input.ModCtrl != 0 && ke.Rune == 'o':
 		return backLinkMsg{}
+	// Any other Ctrl+letter is a global key Update handles (Ctrl+S,
+	// Ctrl+L, ...) or nothing at all — never the bare letter's action
+	// (Ctrl+N opening the note editor, Ctrl+P pasting a card).
+	case ke.Mod&input.ModCtrl != 0 && ke.Rune != 0:
+		return nil
 	case ke.Key == input.KeyUp || ke.Rune == 'k':
 		return navUp
 	case ke.Key == input.KeyDown || ke.Rune == 'j':
