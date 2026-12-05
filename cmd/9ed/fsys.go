@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -71,7 +72,16 @@ func (osFS) ReadDir(path string) ([]dirEntry, error) {
 	}
 	entries := make([]dirEntry, len(des))
 	for i, de := range des {
-		entries[i] = dirEntry{name: de.Name(), isDir: de.IsDir()}
+		isDir := de.IsDir()
+		// A symlink's DirEntry describes the link, not what it points
+		// to; follow it, as Stat does, so a link to a directory lists
+		// (and opens) as one. A dangling link stays a non-directory.
+		if de.Type()&fs.ModeSymlink != 0 {
+			if fi, err := os.Stat(filepath.Join(path, de.Name())); err == nil {
+				isDir = fi.IsDir()
+			}
+		}
+		entries[i] = dirEntry{name: de.Name(), isDir: isDir}
 	}
 	return entries, nil
 }

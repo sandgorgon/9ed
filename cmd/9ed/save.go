@@ -10,7 +10,6 @@ import (
 	"github.com/sandgorgon/tui/tui"
 
 	"github.com/sandgorgon/9ed/deck"
-	"github.com/sandgorgon/9ed/notes"
 )
 
 // reassemble rebuilds the whole file from cards, in order: each card's
@@ -133,6 +132,7 @@ func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
 // rather than overwritten with an empty one.
 func (m *model) saveCmd() tui.Cmd {
 	path := m.path
+	loc := m.loc
 	seg := m.seg
 	gen := m.fileGen
 	newSrc := m.reassemble()
@@ -142,7 +142,7 @@ func (m *model) saveCmd() tui.Cmd {
 
 	return func() tui.Msg {
 		fail := func(err error) tui.Msg { return saveDoneMsg{gen: gen, path: path, err: err} }
-		if err := atomicWrite(path, newSrc); err != nil {
+		if err := loc.fsys().WriteFile(loc.path, newSrc); err != nil {
 			return fail(err)
 		}
 		// The source is already safely on disk by this point even if
@@ -152,10 +152,10 @@ func (m *model) saveCmd() tui.Cmd {
 		// source again is harmless).
 		if writeSidecar {
 			var err error
-			if len(sidecar) == 0 {
-				err = removeFile(notes.SidecarPath(path))
+			if side := loc.sidecar(); len(sidecar) == 0 {
+				err = side.fsys().Remove(side.path)
 			} else {
-				err = atomicWrite(notes.SidecarPath(path), sidecar)
+				err = side.fsys().WriteFile(side.path, sidecar)
 			}
 			if err != nil {
 				return fail(err)

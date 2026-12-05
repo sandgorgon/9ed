@@ -292,31 +292,34 @@ nothing namespace-specific happens.
 children (it's a purely in-process 9P construct), so there's no ambient way
 for a child process to see it. The one door in: when `9sh` is started with
 `9sh -listen-unix <path>`, it exports that socket to every job it spawns as
-`$_9SH_UNIX_SOCK` (mirroring `SSH_AUTH_SOCK`'s discovery pattern). 9ed dials
-it and resolves the argument it was given without ever consulting the OS
-working directory:
+`$_9SH_UNIX_SOCK` (mirroring `SSH_AUTH_SOCK`'s discovery pattern). 9ed
+keeps one connection to it, and decides once per path where that path
+lives:
 
-- An **absolute** path is tried as a literal path in `9sh`'s namespace
-  first (e.g. `9ed /n/otherhost/foo` walks exactly that). If the namespace
-  doesn't claim it, it's opened as a real absolute path on disk instead.
-- A **relative** path (`9ed foo.go`) is always rooted at `/local`, `9sh`'s
-  own bind for the job's working directory — never the process's actual
-  cwd, so a bind the user has set up at `/local` (redirecting it
-  elsewhere, layering another directory over it, ...) applies to whatever
-  file 9ed has open too, not just to `9sh` itself. If the namespace can't
-  resolve it there, that's a hard failure rather than a silent fallback to
-  the real cwd — a fallback like that would reintroduce exactly the
-  ambient cwd dependency this is meant to avoid.
+- A **relative** path (`9ed foo.go`) is a file on disk, relative to the
+  working directory. Under `9sh` that's the directory `cd()` put you
+  in, so `cd("sub")` then `9ed foo.go` opens `sub/foo.go`.
+- An **absolute** path is a namespace path when its first element is
+  something at the namespace's root: `9sh`'s own `/local`, `/jobs`,
+  `/env`, …, or a bind of yours like `/p` or `/n/host`. `9ed /p/x.go`
+  reads and saves through the namespace, so it sees whatever `/p` is
+  bound to. Anything else (`9ed /etc/hosts`) is a file on disk.
 
-Outside a reachable namespace (no socket, dial refused), 9ed falls back to
-the plain OS path exactly as if `9sh` weren't involved at all — this is a
-best-effort enhancement, never a hard requirement. Save reproduces the
-same crash-safe temp-file-then-rename trick the plain OS path uses, just
-carried over 9P (`cmd/9ed/nsopen.go`) instead of a direct syscall.
+Once decided, that's where the file is read from and saved to — there
+is no falling back to the other one. If you bind something over a name
+that also exists on disk (say, `/tmp`), the namespace wins for paths
+under it. A relative path doesn't go through `/local`, so a rebind of
+`/local` applies to `9ed /local/foo.go`, not to `9ed foo.go`.
 
-A path that doesn't exist yet — namespace or plain OS — isn't an error:
-`9ed newfile.go` opens an empty buffer, and the first Save creates the
-file for real, the same as any editor's "open to create" behavior.
+If `$_9SH_UNIX_SOCK` is set but nothing answers on it, 9ed says so on
+the status line and treats every path as a file on disk. Saving through
+the namespace uses the same crash-safe temp-file-then-rename as saving
+to disk, carried over 9P (`cmd/9ed/fsys.go`).
+
+A path that doesn't exist yet — namespace or disk — isn't an error, as
+long as its directory exists: `9ed newfile.go` opens an empty buffer,
+and the first Save creates the file for real. A directory that doesn't
+exist (`9ed srcc/new.go`, `9ed srcc/`) is reported right away.
 
 ## Card annotations
 
@@ -384,14 +387,19 @@ below the root). The link can land on a line (`file:42`), a card
 (`file:Name`, `file#heading`), or the first card. Each jump pushes the
 file and card you left onto a back-stack; `Ctrl+O` in Nav mode pops it.
 
-Under a 9sh session (`-listen-unix`), paths are namespace paths, and a
-hand-off only goes to instances started under the **same** namespace
-(each instance's discovery file records its `$_9SH_UNIX_SOCK`) — `/p` is
-a bind that another session may resolve differently. A relative path is
-rooted at `/local`, so the ancestor walk can't climb above it; an
-absolute one (`/p/…`) can. A path that names a directory is never
-opened as a file: link resolution skips it, and `9ed /p/cmd` goes to the
-directory browser.
+Under a 9sh session (`-listen-unix`), a hand-off only goes to instances
+started under the **same** namespace (each instance's discovery file
+records its `$_9SH_UNIX_SOCK`) — `/p` is a bind that another session
+may resolve differently. A link's path is placed the same way a
+command-line path is (see [Namespace-aware file
+I/O](#namespace-aware-file-io)), except that a relative one is taken
+from the file it's in: a link in `/p/docs/a.md` to `b.md` means
+`/p/docs/b.md`, in the namespace. The ancestor walk stays on that
+file's side too, and in the namespace stops at the top-level entry
+(`/p`). A path that names a directory is never opened as a file: link
+resolution skips it, and `9ed /p/cmd` goes to the directory browser. A
+link whose file exists but can't be read reports why, rather than
+"not found".
 
 Opening in place — and going back — is refused while there are unsaved
 changes (`Ctrl+S` first, then follow): there's one buffer, so nowhere to
@@ -494,18 +502,18 @@ from "rejected."
 
 Bare `9ed`, or `9ed <dir>`, opens a directory browser instead of
 requiring an exact file path — "files are cards of a directory," one
-level up from 9ed's per-file card model. `j`/`k` move, `Enter` descends
+level up from 9ed's per-file card model. `j`/`k` move, `Enter` goes
 into a directory or opens a file (loading it into the normal editor),
-`q`/`Ctrl+C` quits without opening anything. Listing prefers 9sh's
-namespace when one is reachable, falling back to plain `os.ReadDir`
-otherwise — the same shape [namespace-aware file
-I/O](#namespace-aware-file-io) already uses for read/save.
+`Backspace` (or `h`, `←`) goes up a level, and `q`/`Ctrl+Q` quits
+without opening anything. A symlink to a directory is listed, and
+opened, as a directory. A file that can't be opened shows the error on
+the status line and leaves you in the list.
 
-Deliberately descend-only: there's no parent/`..` navigation. 9sh's
-default namespace only exposes `/local` bound to the directory it was
-started in, so "above" wherever browsing began isn't representable
-through it at all — quit and re-run `9ed <dir>` with a more specific
-path instead.
+A directory is listed from wherever its path lives (see
+[Namespace-aware file I/O](#namespace-aware-file-io)): `9ed /p` lists
+the namespace's `/p`, `9ed .` the real working directory. Going up
+stops at `/` on disk, and at a top-level entry like `/local` or `/p`
+in the namespace.
 
 ## Search and replace
 

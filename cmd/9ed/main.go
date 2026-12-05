@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sandgorgon/tui/cell"
 	"github.com/sandgorgon/tui/input"
@@ -159,72 +160,57 @@ func run() int {
 		return 1
 	}
 
-	// Bare `9ed`, or `9ed <dir>`, browses instead of requiring an exact
-	// file path (backlog item 2) — see browse.go. The is-it-a-directory
-	// check is a plain os.Stat, a local, pre-namespace decision about how
-	// to interpret the CLI argument (nsRelPath itself already leans on
-	// plain os.Getwd/filepath.Abs the same way) — the *listing* once
-	// browsing starts still prefers 9sh's namespace (browse.go's listDir).
-	// A namespace rebind that made a path a directory only inside the
-	// namespace, while it's something else (or absent) on the real
-	// filesystem, is a known, accepted gap: routing 9ed's very first
-	// argument can't itself depend on a namespace dial without adding one
-	// unconditionally to every plain single-file invocation too.
-	var path string
+	// Bare `9ed`, or `9ed <dir>`, browses (see browse.go). The argument
+	// becomes a location first (see paths.go), so a namespace path like
+	// /p is a directory here exactly when the namespace says so.
+	var loc location
+	var src []byte
 	var targetLine int
 	var hasLine bool
-	switch {
-	case len(os.Args) == 1:
-		chosen, ok := runBrowse(".")
+	if len(os.Args) == 1 {
+		chosen, data, code, ok := browseAndOpen(resolveArg("."))
 		if !ok {
-			return 0
+			return code
 		}
-		path = chosen
-	default:
-		// "foo.go:42" (see plumb.go's parseFileLine, item 3) opens at a
-		// specific line, the same convention grep/compilers use for
-		// their own output — pasting a build error's own "file:line" as
-		// the argument Just Works, no separate flag needed.
-		path, targetLine, hasLine = parseFileLine(os.Args[1])
-		if pathIsDir(path) { // namespace-aware: a bound path like /p isn't an OS dir
-			// A directory can't have a meaningful line target — an
-			// argument shaped like "somedir:42" is a nonsensical
-			// combination, not worth a dedicated error; targetLine is
-			// simply dropped along with the rest of the parse.
-			chosen, ok := runBrowse(path)
+		loc, src = chosen, data
+	} else {
+		// "foo.go:42" (see plumb.go's parseFileLine) opens at a line,
+		// the convention grep and compilers use for their own output.
+		var arg string
+		arg, targetLine, hasLine = parseFileLine(os.Args[1])
+		loc = resolveArg(arg)
+		info, err := loc.fsys().Stat(loc.path)
+		switch {
+		case err == nil && info.isDir:
+			// "somedir:42" has no meaningful line; it's dropped.
+			chosen, data, code, ok := browseAndOpen(loc)
 			if !ok {
-				return 0
+				return code
 			}
-			path, hasLine = chosen, false
+			loc, src, hasLine = chosen, data, false
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			fmt.Fprintln(os.Stderr, "9ed:", err)
+			return 1
+		default:
+			if src, err = readTarget(loc, arg); err != nil {
+				fmt.Fprintln(os.Stderr, "9ed:", err)
+				return 1
+			}
 		}
 	}
-
-	// Prefer 9sh's namespace when one is reachable (see nsopen.go): it
-	// honors any rebind the user has set up at /local, which raw OS
-	// calls would silently bypass. Outside 9sh, or under a 9sh that
-	// wasn't started with -listen-unix, nsReadFile always reports
-	// found=false and readFileNS falls back to the plain os.ReadFile 9ed
-	// has always used.
-	//
-	// A path that doesn't exist yet, namespace or OS, isn't an error —
-	// it's a new file: src stays nil (an empty buffer, the same shape an
-	// existing empty file already produces) and Save (atomicWrite)
-	// creates it for real.
-	src, err := readFileNS(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintln(os.Stderr, "9ed:", err)
-		return 1
-	}
-	seg := segmenterFor(path)
+	seg := segmenterFor(loc.path)
 
 	writes := make(chan p9WriteMsg)
 	gotos := make(chan p9GotoMsg)
-	m := newModel(path, src, seg, seg.Segment(src), writes, gotos)
+	m := newModel(loc.String(), src, seg, seg.Segment(src), writes, gotos)
+	m.loc = loc
 	// The .9an sidecar is optional and best-effort — no such file (the
-	// overwhelmingly common case today, since nothing writes one yet)
-	// or any read failure just means no notes for this file, not an
-	// error opening it.
-	m.notesFile = readNotes(path)
+	// common case) or any read failure just means no notes for this
+	// file, not an error opening it.
+	m.notesFile = readNotes(loc)
+	if os.Getenv(nsSockEnv) != "" && !namespace.available() {
+		m.notice = "9sh namespace unreachable — every path is an OS path"
+	}
 	// A second SIGWINCH watcher alongside tui.App's own (signal.Notify
 	// delivers to every registered channel): App resizes its frame
 	// buffer but never tells Update, and navView needs the width.
@@ -240,11 +226,11 @@ func run() int {
 	// The 9P surface is best-effort, not required to edit: a runtime
 	// dir we can't create/listen on (e.g. an unwritable $XDG_RUNTIME_DIR)
 	// degrades to "no scripting API this session," not a refusal to edit.
-	if stop, err := serveBuffer(m.view, path, writes, gotos); err != nil {
+	if stop, err := serveBuffer(m.view, m.loc.path, writes, gotos); err != nil {
 		fmt.Fprintln(os.Stderr, "9ed: warning: 9p server disabled:", err)
 	} else {
 		defer stop()
-		m.onPathChange = func(p string) { updateDiscovery(p) }
+		m.onPathChange = func(l location) { updateDiscovery(l.path) }
 	}
 
 	app := tui.NewApp(m, 80, 24)
@@ -255,6 +241,49 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// readTarget reads the file at loc (typed as asTyped) to edit it. A
+// file that doesn't exist yet is a new, empty buffer that the first
+// save creates — but only in a directory that exists, so a mistyped
+// directory (`9ed srcc/`, `9ed srcc/foo.go`) is reported now, not when
+// that save fails.
+func readTarget(loc location, asTyped string) ([]byte, error) {
+	src, err := loc.fsys().ReadFile(loc.path)
+	if err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return src, err
+	}
+	if strings.HasSuffix(asTyped, "/") {
+		return nil, fmt.Errorf("%s: no such directory", asTyped)
+	}
+	if info, derr := loc.fsys().Stat(loc.dir().path); derr != nil || !info.isDir {
+		return nil, fmt.Errorf("%s: no such directory", loc.dir())
+	}
+	return nil, nil
+}
+
+// browseAndOpen runs the directory browser from dir until a file that
+// can be opened is chosen. A file that can't be read sends the user
+// back to its directory's listing with the error, rather than ending
+// the program. ok=false means stop with exit status code: 0 when the
+// user quit the browser, 1 when the browser itself failed.
+func browseAndOpen(dir location) (loc location, src []byte, code int, ok bool) {
+	msg := ""
+	for {
+		chosen, picked, err := runBrowse(dir, msg)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "9ed:", err)
+			return location{}, nil, 1, false
+		}
+		if !picked {
+			return location{}, nil, 0, false
+		}
+		data, err := readTarget(chosen, chosen.path)
+		if err == nil {
+			return chosen, data, 0, true
+		}
+		dir, msg = chosen.dir(), err.Error()
+	}
 }
 
 // segmenterFor picks a deck.Segmenter by file extension, falling back to
@@ -294,6 +323,10 @@ func segmenterFor(path string) deck.Segmenter {
 // are now fixed (tui v0.3.1 / v0.4.0); re-verified live before
 // re-landing this a third time.
 type model struct {
+	// loc is where the open file lives (see paths.go) — every read and
+	// write of it goes there. path is how it's shown: loc.String() for
+	// a file opened by link, or the path as typed on the command line.
+	loc   location
 	path  string
 	src   []byte // original file content, never mutated except by a completed Save
 	seg   deck.Segmenter
@@ -408,7 +441,7 @@ type model struct {
 	// one. notice is a one-line message appended to the Nav status
 	// line, cleared by the next keypress.
 	backStack    []fileFrame
-	onPathChange func(path string)
+	onPathChange func(loc location)
 	notice       string
 
 	// activeSearch is the last *committed* search pattern (m.query at the
@@ -583,7 +616,7 @@ func (m *model) toggleSoftWrap() {
 func newModel(path string, src []byte, seg deck.Segmenter, cards []deck.Card, writes chan p9WriteMsg, gotos chan p9GotoMsg) *model {
 	theme := style.Default(style.DetectAppearance(os.Getenv))
 	return &model{
-		path: path, src: src, seg: seg, cards: cards, theme: theme,
+		loc: resolveArg(path), path: path, src: src, seg: seg, cards: cards, theme: theme,
 		view: &bufferView{}, writes: writes, gotos: gotos,
 		notesFile: notes.New(),
 		refs:      deck.References(src, cards),

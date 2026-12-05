@@ -42,7 +42,7 @@ func newBrowseTestDir(t *testing.T) string {
 func TestListDir(t *testing.T) {
 	root := newBrowseTestDir(t)
 
-	got, err := listDir(root)
+	got, err := listDir(location{path: root})
 	if err != nil {
 		t.Fatalf("listDir: %v", err)
 	}
@@ -62,14 +62,14 @@ func TestListDir(t *testing.T) {
 }
 
 func TestListDirError(t *testing.T) {
-	if _, err := listDir(filepath.Join(t.TempDir(), "does-not-exist")); err == nil {
+	if _, err := listDir(location{path: filepath.Join(t.TempDir(), "does-not-exist")}); err == nil {
 		t.Error("listDir on a missing directory returned nil error, want one")
 	}
 }
 
 func TestBrowseModelNavigation(t *testing.T) {
 	root := newBrowseTestDir(t)
-	m := newBrowseModel(root, &browseResult{})
+	m := newBrowseModel(location{path: root}, &browseResult{})
 
 	if len(m.entries) != 3 {
 		t.Fatalf("entries = %v, want 3", m.entries)
@@ -98,7 +98,7 @@ func TestBrowseModelNavigation(t *testing.T) {
 
 func TestBrowseModelDescend(t *testing.T) {
 	root := newBrowseTestDir(t)
-	m := newBrowseModel(root, &browseResult{})
+	m := newBrowseModel(location{path: root}, &browseResult{})
 	// entries[0] is "beta" (dirs sort first).
 	if !m.entries[0].isDir || m.entries[0].name != "beta" {
 		t.Fatalf("entries[0] = %v, want the beta directory", m.entries[0])
@@ -113,20 +113,58 @@ func TestBrowseModelDescend(t *testing.T) {
 	if got := m.WindowTitle(); got != "9ed: browsing beta/" {
 		t.Errorf("WindowTitle = %q, want \"9ed: browsing beta/\"", got)
 	}
-	if m.cwd != filepath.Join(root, "beta") {
-		t.Errorf("cwd = %q, want %q", m.cwd, filepath.Join(root, "beta"))
+	if m.cwd.path != filepath.Join(root, "beta") {
+		t.Errorf("cwd = %q, want %q", m.cwd.path, filepath.Join(root, "beta"))
 	}
 	if len(m.entries) != 1 || m.entries[0].name != "inner.txt" {
 		t.Errorf("entries = %v, want just inner.txt", m.entries)
 	}
-	if m.root != root {
-		t.Errorf("root = %q, want unchanged %q", m.root, root)
+
+	// Backspace goes back up, landing on the directory just left.
+	mm, _ = m.Update(m.listEvent(input.KeyEvent{Key: input.KeyBackspace}))
+	m = mm.(*browseModel)
+	if m.cwd.path != root {
+		t.Fatalf("cwd after going up = %q, want %q", m.cwd.path, root)
+	}
+	if m.entries[m.cursor].name != "beta" {
+		t.Errorf("cursor after going up is on %q, want beta", m.entries[m.cursor].name)
+	}
+}
+
+// TestBrowseModelStopsAtTop: going up stops at the OS root and at a
+// namespace top-level entry.
+func TestBrowseModelStopsAtTop(t *testing.T) {
+	for _, top := range []location{{path: "/"}, {ns: true, path: "/local"}} {
+		m := &browseModel{cwd: top, result: &browseResult{}}
+		mm, _ := m.Update(browseParentMsg{})
+		if got := mm.(*browseModel).cwd; got != top {
+			t.Errorf("going up from %v moved to %v, want to stay", top, got)
+		}
+	}
+}
+
+// TestListDirFollowsSymlinkedDir: a symlink to a directory lists as a
+// directory, so choosing it browses into it instead of trying to open
+// it as a file.
+func TestListDirFollowsSymlinkedDir(t *testing.T) {
+	root := newBrowseTestDir(t)
+	if err := os.Symlink(filepath.Join(root, "beta"), filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := listDir(location{path: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.name == "linked" && !e.isDir {
+			t.Error("symlink to a directory listed as a file")
+		}
 	}
 }
 
 func TestBrowseModelChooseFile(t *testing.T) {
 	root := newBrowseTestDir(t)
-	m := newBrowseModel(root, &browseResult{})
+	m := newBrowseModel(location{path: root}, &browseResult{})
 	m.cursor = 1 // alpha.txt (dirs-first sort puts beta at 0)
 	if m.entries[1].name != "alpha.txt" {
 		t.Fatalf("entries[1] = %v, want alpha.txt", m.entries[1])
@@ -137,14 +175,14 @@ func TestBrowseModelChooseFile(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("Update returned a nil Cmd choosing a file, want tui.Quit()")
 	}
-	if !m.result.chosen || m.result.path != filepath.Join(root, "alpha.txt") {
+	if !m.result.chosen || m.result.loc.path != filepath.Join(root, "alpha.txt") {
 		t.Errorf("result = %+v, want chosen=true path=%q", m.result, filepath.Join(root, "alpha.txt"))
 	}
 }
 
 func TestBrowseModelEnterOnEmptyDirIsNoOp(t *testing.T) {
 	root := t.TempDir() // no entries
-	m := newBrowseModel(root, &browseResult{})
+	m := newBrowseModel(location{path: root}, &browseResult{})
 	mm, cmd := m.Update(browseEnterMsg{})
 	m = mm.(*browseModel)
 	if cmd != nil || m.result.chosen {
@@ -154,7 +192,7 @@ func TestBrowseModelEnterOnEmptyDirIsNoOp(t *testing.T) {
 
 func TestBrowseModelQuitKeys(t *testing.T) {
 	t.Run("q quits without choosing", func(t *testing.T) {
-		m := newBrowseModel(t.TempDir(), &browseResult{})
+		m := newBrowseModel(location{path: t.TempDir()}, &browseResult{})
 		_, cmd := m.Update(input.KeyEvent{Rune: 'q'})
 		if cmd == nil {
 			t.Error("Update('q') returned nil Cmd, want tui.Quit()")
@@ -162,7 +200,7 @@ func TestBrowseModelQuitKeys(t *testing.T) {
 	})
 
 	t.Run("Ctrl+Q quits without choosing", func(t *testing.T) {
-		m := newBrowseModel(t.TempDir(), &browseResult{})
+		m := newBrowseModel(location{path: t.TempDir()}, &browseResult{})
 		_, cmd := m.Update(input.KeyEvent{Mod: input.ModCtrl, Rune: 'q'})
 		if cmd == nil {
 			t.Error("Update(Ctrl+Q) returned nil Cmd, want tui.Quit()")

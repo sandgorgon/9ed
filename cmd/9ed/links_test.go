@@ -46,7 +46,7 @@ func newLinkTestModel() *model {
 		"func Walrus() {}\n\n" +
 		"func Beta() {}\n")
 	cards := deck.GoSegmenter{}.Segment(src) // 0: preamble, 1: Walrus, 2: Beta
-	return &model{path: "f.go", src: src, cards: cards, view: &bufferView{}, cursor: 1}
+	return &model{loc: resolveArg("f.go"), path: "f.go", src: src, cards: cards, view: &bufferView{}, cursor: 1}
 }
 
 func TestLinkPicker(t *testing.T) {
@@ -59,6 +59,7 @@ func TestLinkPicker(t *testing.T) {
 	t.Chdir(dir)
 	m := newLinkTestModel()
 	m.path = filepath.Join(dir, "f.go")
+	m.loc = resolveArg(m.path)
 	m.Update(startLinkPickerMsg{})
 	if !m.pickingLinks || len(m.linkList) != 6 {
 		t.Fatalf("pickingLinks=%v links=%d, want true and 6: %+v", m.pickingLinks, len(m.linkList), m.linkList)
@@ -428,17 +429,54 @@ func TestLocateLinkFileSkipsDirectories(t *testing.T) {
 	}
 	t.Chdir(cwd)
 	startTestNamespace(t, parent)
-	m := &model{path: "pkg/main.go"}
+	m := &model{loc: resolveArg("pkg/main.go")}
 
-	if p, _, err := m.locateLinkFile("util.go"); err != nil || p != "pkg/util.go" {
-		t.Errorf("util.go = (%q, %v), want pkg/util.go", p, err)
+	if l, err := m.locateLinkFile("util.go"); err != nil || l != (location{path: filepath.Join(cwd, "pkg/util.go")}) {
+		t.Errorf("util.go = (%v, %v), want pkg/util.go on the OS", l, err)
 	}
-	if p, _, err := m.locateLinkFile("top.md"); err != nil || p != "top.md" {
-		t.Errorf("top.md = (%q, %v), want top.md (found by climbing to /local)", p, err)
+	if l, err := m.locateLinkFile("top.md"); err != nil || l.path != filepath.Join(cwd, "top.md") {
+		t.Errorf("top.md = (%v, %v), want top.md, found by climbing", l, err)
 	}
 	// "util" names a directory one level up; it must not open as a file.
-	if p, data, err := m.locateLinkFile("util"); err == nil {
-		t.Errorf("util = (%q, %d bytes), want not-found: it's a directory", p, len(data))
+	if l, err := m.locateLinkFile("util"); err == nil {
+		t.Errorf("util = %v, want not-found: it's a directory", l)
+	}
+}
+
+// TestLocateLinkFileInNamespace: in a file opened from the namespace, a
+// relative link resolves in the namespace, and the ancestor walk stops
+// at the top-level entry.
+func TestLocateLinkFileInNamespace(t *testing.T) {
+	parent := writeTree(t, map[string]string{
+		"local/docs/a.md": "# a\n",
+		"local/b.md":      "# b\n",
+		"c.md":            "# c\n", // at the namespace root: above /local
+	})
+	startTestNamespace(t, parent)
+	m := &model{loc: location{ns: true, path: "/local/docs/a.md"}}
+
+	if l, err := m.locateLinkFile("b.md"); err != nil || l != (location{ns: true, path: "/local/b.md"}) {
+		t.Errorf("b.md = (%v, %v), want /local/b.md in the namespace", l, err)
+	}
+	if l, err := m.locateLinkFile("c.md"); err == nil {
+		t.Errorf("c.md = %v, want not found: the walk stops at /local", l)
+	}
+}
+
+// TestLocateLinkFileReportsRealErrors: a candidate that exists but
+// can't be checked is reported, not passed off as "not found".
+func TestLocateLinkFileReportsRealErrors(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := writeTree(t, map[string]string{"main.go": "package p\n", "locked/x.go": "package x\n"})
+	if err := os.Chmod(filepath.Join(dir, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(dir, "locked"), 0o755) })
+	m := &model{loc: location{path: filepath.Join(dir, "main.go")}}
+	if _, err := m.locateLinkFile("locked/x.go"); err == nil || strings.Contains(err.Error(), "not found") {
+		t.Errorf("err = %v, want the permission error", err)
 	}
 }
 
@@ -521,8 +559,8 @@ func TestDiscoveryNamespaceIdentity(t *testing.T) {
 	}
 }
 
-// TestHandoffUnderNamespace drives the whole link follow against a real
-// namespace server, with relative paths as 9sh actually produces them.
+// TestHandoffUnderNS drives the whole link follow under a real
+// namespace server, from a file opened by a relative path.
 func TestHandoffUnderNS(t *testing.T) {
 	parent := t.TempDir()
 	cwd := filepath.Join(parent, "local")
@@ -550,9 +588,9 @@ func TestHandoffUnderNS(t *testing.T) {
 		return m
 	}
 
-	t.Run("same namespace: handed off, relative path and all", func(t *testing.T) {
+	t.Run("same namespace: handed off", func(t *testing.T) {
 		m := newModelNS()
-		got := startPeer(t, 424250, "lib.go", ns)
+		got := startPeer(t, 424250, filepath.Join(cwd, "lib.go"), ns)
 		cmd := m.followLink()
 		if cmd == nil {
 			t.Fatalf("no hand-off Cmd, status %q", m.linkStatus)
@@ -570,7 +608,7 @@ func TestHandoffUnderNS(t *testing.T) {
 
 	t.Run("another session's namespace: not handed off, opened here", func(t *testing.T) {
 		m := newModelNS()
-		got := startPeer(t, 424251, "lib.go", "/tmp/9sh-someone-else.sock")
+		got := startPeer(t, 424251, filepath.Join(cwd, "lib.go"), "/tmp/9sh-someone-else.sock")
 		if cmd := m.followLink(); cmd != nil {
 			t.Fatalf("got a hand-off Cmd to a peer in another namespace")
 		}

@@ -50,7 +50,7 @@ func TestStaleSaveAfterOpenFileIsIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	seg := segmenterFor(bPath)
-	m.openFile(bPath, bSrc, seg, seg.Segment(bSrc))
+	m.openFile(resolveArg(bPath), bSrc, seg, seg.Segment(bSrc))
 
 	m, _ = update(t, m, save())
 	if string(m.src) != string(bSrc) {
@@ -146,7 +146,7 @@ func TestOpenFileResetsDocScroll(t *testing.T) {
 	m, _ := saveTestModel(t, "f.md", "# A\n\nalpha\n")
 	m.docTop, m.docCursor = 40, 3
 	src := []byte("# B\n")
-	m.openFile("b.md", src, deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment(src))
+	m.openFile(resolveArg("b.md"), src, deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment(src))
 	if m.docTop != 0 || m.docCursor != -1 {
 		t.Errorf("docTop, docCursor = %d, %d after openFile, want 0, -1", m.docTop, m.docCursor)
 	}
@@ -162,7 +162,7 @@ func TestStaleSaveFailureNotBlamedOnNewFile(t *testing.T) {
 	src := []byte("# A\n")
 	m := newModel(gone, src, deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment(src), nil, nil)
 	save := m.requestSave()
-	m.openFile(filepath.Join(dir, "b.md"), []byte("# B\n"), deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment([]byte("# B\n")))
+	m.openFile(resolveArg(filepath.Join(dir, "b.md")), []byte("# B\n"), deck.MarkdownSegmenter{}, deck.MarkdownSegmenter{}.Segment([]byte("# B\n")))
 
 	m, _ = update(t, m, save())
 	if m.saveErr != "" {

@@ -28,7 +28,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +58,7 @@ type backLinkMsg struct{}
 // fileFrame is one back-stack entry: where a cross-file link was
 // followed from.
 type fileFrame struct {
-	path   string
+	loc    location
 	cursor int // card index
 }
 
@@ -156,7 +158,7 @@ func (m *model) currentCardLinks() []linkEntry {
 		// file is really there. Explicit forms are always listed, so a
 		// broken one still shows up as broken.
 		if isBareLink(l) && !linkNamesFile(l.Path, m.path) {
-			if _, _, err := m.locateLinkFile(l.Path); err != nil {
+			if _, err := m.locateLinkFile(l.Path); err != nil {
 				continue
 			}
 		}
@@ -226,49 +228,53 @@ func (m *model) followLink() tui.Cmd {
 	return nil
 }
 
-// locateLinkFile finds the file a cross-file link's path names and
-// reads it. An absolute path (or "~/…") is taken as written. A relative
-// one is tried against the open file's directory and then each of its
-// ancestors, nearest first — comments in a repository usually spell
-// paths from the repo root, and 9ed doesn't know where that is.
+// locateLinkFile finds the file a cross-file link's path names,
+// without reading it (the picker asks this of every bare link in a
+// card, so it only checks that the file is there). An absolute path is
+// placed by resolveArg's rule (see paths.go), and "~/…" is under the
+// user's OS home directory. A relative one is tried against the open
+// file's directory and then each of its ancestors, nearest first, on
+// the open file's own backend — comments in a repository usually spell
+// paths from the repo root, and 9ed doesn't know where that is. In the
+// namespace the walk stops at the top-level entry (/local, /p, ...).
 //
-// Under 9sh's namespace, the ancestor walk stays on the path as given
-// (see nsopen.go: resolution never consults the OS cwd); otherwise it
-// starts from the open file's absolute path so it can climb past the
-// directory 9ed was launched in.
-func (m *model) locateLinkFile(link string) (path string, src []byte, err error) {
-	var cands []string
+// A directory is never the link's file. A candidate that doesn't exist
+// moves on to the next; any other failure (permission denied, the
+// namespace unreachable) is reported if no candidate works out, rather
+// than passed off as "not found".
+func (m *model) locateLinkFile(link string) (location, error) {
+	var cands []location
 	switch {
 	case filepath.IsAbs(link):
-		cands = []string{filepath.Clean(link)}
+		cands = []location{resolveAbs(link)}
 	case strings.HasPrefix(link, "~/"):
-		home, herr := os.UserHomeDir()
-		if herr != nil {
-			return "", nil, herr
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return location{}, err
 		}
-		cands = []string{filepath.Join(home, link[2:])}
+		cands = []location{{path: filepath.Join(home, link[2:])}}
 	default:
-		base := m.path
-		if os.Getenv(nsSockEnv) == "" {
-			if abs, aerr := filepath.Abs(m.path); aerr == nil {
-				base = abs
-			}
-		}
-		for dir := filepath.Dir(base); ; {
-			cands = append(cands, filepath.Join(dir, link))
-			parent := filepath.Dir(dir)
-			if parent == dir {
+		for dir := m.loc.dir(); ; dir = dir.dir() {
+			cands = append(cands, dir.join(link))
+			if dir.isTop() {
 				break
 			}
-			dir = parent
 		}
 	}
+	var firstErr error
 	for _, c := range cands {
-		if data, rerr := readFileNS(c); rerr == nil {
-			return c, data, nil
+		info, err := c.fsys().Stat(c.path)
+		switch {
+		case err == nil && !info.isDir:
+			return c, nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist) && firstErr == nil:
+			firstErr = err
 		}
 	}
-	return "", nil, fmt.Errorf("%s: not found", link)
+	if firstErr != nil {
+		return location{}, firstErr
+	}
+	return location{}, fmt.Errorf("%s: not found", link)
 }
 
 // findOpenBuffer reports another running 9ed that has path open.
@@ -332,12 +338,17 @@ func linkHandoffCmd(l deck.Link, pid, line int) tui.Cmd {
 // anything is replaced, so a refused jump leaves the current file
 // exactly as it was.
 func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
-	path, src, err := m.locateLinkFile(l.Path)
+	loc, err := m.locateLinkFile(l.Path)
 	if err != nil {
 		m.linkStatus = err.Error()
 		return nil
 	}
-	seg := segmenterFor(path)
+	src, err := loc.fsys().ReadFile(loc.path)
+	if err != nil {
+		m.linkStatus = err.Error()
+		return nil
+	}
+	seg := segmenterFor(loc.path)
 	cards := seg.Segment(src)
 	card := 0
 	if l.Anchor != "" {
@@ -350,7 +361,7 @@ func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
 	}
 
 	if allowHandoff {
-		if pid, ok := findOpenBuffer(path); ok {
+		if pid, ok := findOpenBuffer(loc.path); ok {
 			line := l.Line
 			if line == 0 {
 				line = cardFirstLine(src, cards[card].Span[0])
@@ -364,8 +375,8 @@ func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
 		m.linkStatus = "unsaved changes — ^s to save, then follow"
 		return nil
 	}
-	m.backStack = append(m.backStack, fileFrame{path: m.path, cursor: m.cursor})
-	m.openFile(path, src, seg, cards)
+	m.backStack = append(m.backStack, fileFrame{loc: m.loc, cursor: m.cursor})
+	m.openFile(loc, src, seg, cards)
 	m.pickingLinks = false
 	if l.Line > 0 {
 		m.goToLine(l.Line)
@@ -386,9 +397,9 @@ func (m *model) finishHandoff(v linkHandoffMsg) {
 		return
 	}
 	m.linkStatus = ""
-	was := m.path
+	was := m.loc
 	m.followFileLink(v.link, false)
-	if m.path != was {
+	if m.loc != was {
 		m.notice = fmt.Sprintf("pid %d unreachable — opened here", v.pid)
 	} else if m.linkStatus != "" {
 		m.linkStatus = fmt.Sprintf("pid %d unreachable; %s", v.pid, m.linkStatus)
@@ -410,23 +421,24 @@ func (m *model) goBack() {
 		return
 	}
 	f := m.backStack[len(m.backStack)-1]
-	src, err := readFileNS(f.path)
+	src, err := f.loc.fsys().ReadFile(f.loc.path)
 	if err != nil {
 		m.notice = "can't go back: " + err.Error()
 		return
 	}
 	m.backStack = m.backStack[:len(m.backStack)-1]
-	seg := segmenterFor(f.path)
+	seg := segmenterFor(f.loc.path)
 	cards := seg.Segment(src)
-	m.openFile(f.path, src, seg, cards)
+	m.openFile(f.loc, src, seg, cards)
 	m.cursor = min(f.cursor, max(len(cards)-1, 0))
 }
 
 // readNotes loads path's .9an sidecar, or an empty one — best-effort,
 // like run()'s own startup read: no sidecar, or any read failure, just
 // means no notes.
-func readNotes(path string) *notes.Sidecar {
-	if data, err := readFileNS(notes.SidecarPath(path)); err == nil {
+func readNotes(loc location) *notes.Sidecar {
+	side := loc.sidecar()
+	if data, err := side.fsys().ReadFile(side.path); err == nil {
 		return notes.Parse(data)
 	}
 	return notes.New()
@@ -440,9 +452,9 @@ func readNotes(path string) *notes.Sidecar {
 // and the theme. Soft wrap goes back to the new file type's default
 // (see softWrapDefault): a toggle made for prose shouldn't follow you
 // into code, or vice versa.
-func (m *model) openFile(path string, src []byte, seg deck.Segmenter, cards []deck.Card) {
+func (m *model) openFile(loc location, src []byte, seg deck.Segmenter, cards []deck.Card) {
 	m.cancelPendingNav()
-	m.path, m.src, m.seg, m.cards = path, src, seg, cards
+	m.loc, m.path, m.src, m.seg, m.cards = loc, loc.String(), src, seg, cards
 	m.fileGen++ // a save still running for the old file is now stale
 	m.saveQueued = false
 	m.cursor = 0
@@ -454,12 +466,12 @@ func (m *model) openFile(path string, src []byte, seg deck.Segmenter, cards []de
 	m.jumpGen++
 	m.saveErr = ""
 	m.clearEditSelection()
-	m.notesFile = readNotes(path)
+	m.notesFile = readNotes(loc)
 	m.refs = deck.References(src, cards)
 	m.softWrap = softWrapDefault(seg)
 	m.view.publish(m.path, m.src, m.cards, m.edited)
 	if m.onPathChange != nil {
-		m.onPathChange(path)
+		m.onPathChange(loc)
 	}
 }
 
