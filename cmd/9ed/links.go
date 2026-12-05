@@ -511,6 +511,7 @@ func (m *model) openFile(loc location, src []byte, seg deck.Segmenter, cards []d
 	m.editing, m.noteEditing = false, false
 	m.searching, m.query, m.activeSearch = false, "", ""
 	m.edited, m.noteEdited, m.cursorPos = nil, nil, nil
+	m.orphansEdited, m.pickingOrphans = false, false
 	m.gotoLineCursor = nil
 	m.jumpGen++
 	m.saveErr = ""

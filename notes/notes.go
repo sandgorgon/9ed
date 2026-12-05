@@ -5,6 +5,7 @@
 package notes
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -194,6 +195,58 @@ func (s *Sidecar) deleteAt(i int) {
 		e := s.entries[j]
 		s.index[key{e.Kind, e.Title}] = j
 	}
+}
+
+// Entry is one note as Entries reports it: the card it's keyed to,
+// its body, and its flags, sorted.
+type Entry struct {
+	Kind, Title string
+	Body        string
+	Flags       []string
+}
+
+// Entries lists every note, in file order. Nil-safe, like Get.
+func (s *Sidecar) Entries() []Entry {
+	if s == nil {
+		return nil
+	}
+	out := make([]Entry, len(s.entries))
+	for i, e := range s.entries {
+		var flags []string
+		for f := range e.Flags {
+			flags = append(flags, f)
+		}
+		sort.Strings(flags)
+		out[i] = Entry{Kind: e.Kind, Title: e.Title, Body: e.Body, Flags: flags}
+	}
+	return out
+}
+
+// Move re-keys the note for (fromKind, fromTitle) to (toKind, toTitle),
+// keeping its place in the file — how a note whose card was renamed is
+// attached to the card again. It refuses if there's no such note, or
+// if the target already has a note or flags of its own.
+func (s *Sidecar) Move(fromKind, fromTitle, toKind, toTitle string) error {
+	from, to := key{fromKind, fromTitle}, key{toKind, toTitle}
+	i, ok := s.index[from]
+	if !ok {
+		return fmt.Errorf("no note for %s: %s", fromKind, fromTitle)
+	}
+	if from == to {
+		return nil
+	}
+	if s.Annotated(toKind, toTitle) {
+		return fmt.Errorf("%s: %s already has a note or flags", toKind, toTitle)
+	}
+	if j, ok := s.index[to]; ok {
+		// An empty leftover entry: drop it, then find ours again.
+		s.deleteAt(j)
+		i = s.index[from]
+	}
+	delete(s.index, from)
+	s.entries[i].Kind, s.entries[i].Title = toKind, toTitle
+	s.index[to] = i
+	return nil
 }
 
 // Len reports how many notes s holds. Nil-safe, like Get.

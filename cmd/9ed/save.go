@@ -239,6 +239,7 @@ func (m *model) applySaveResult(v saveDoneMsg) tui.Cmd {
 		return next
 	}
 	m.src, m.cards, m.edited, m.noteEdited, m.cursorPos = v.src, v.cards, nil, nil, nil
+	m.orphansEdited = false
 	m.refs = deck.References(m.src, m.cards)
 	if m.cursor >= len(m.cards) {
 		m.cursor = max(len(m.cards)-1, 0)
@@ -269,7 +270,7 @@ func (m *model) saveCmd() tui.Cmd {
 	m.forceSave = false
 	newSrc := m.reassemble()
 
-	writeSidecar := len(m.noteEdited) > 0
+	writeSidecar := len(m.noteEdited) > 0 || m.orphansEdited
 	sidecar := m.notesFile.Marshal()
 
 	return func() tui.Msg {

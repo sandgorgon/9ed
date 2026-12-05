@@ -93,6 +93,8 @@ one-row-per-card outline instead):
   v            switch between document and outline view
   enter        edit current card
   n            edit current card's note
+  N            list notes whose card was renamed away; enter attaches
+               one to the current card, d deletes it
   f            toggle 'todo' flag on current card
   r            toggle 'needs-review' flag on current card
   u            revert current card's unsaved body edits
@@ -467,6 +469,16 @@ type model struct {
 	linkCursor   int
 	linkStatus   string
 
+	// pickingOrphans/orphanList/orphanCursor/orphanStatus are the
+	// orphaned-note picker's state (orphans.go) — 'N' from Nav opens it.
+	// orphansEdited is set when one is deleted: a note change with no
+	// card to mark in noteEdited, still an unsaved change.
+	pickingOrphans bool
+	orphanList     []notes.Entry
+	orphanCursor   int
+	orphanStatus   string
+	orphansEdited  bool
+
 	// backStack is the cross-file link history (see links.go's
 	// followFileLink/goBack); Ctrl+O pops it. onPathChange, if set, is
 	// told whenever openFile replaces m.path, so the buffer's
@@ -755,7 +767,7 @@ func (m *model) isDirty(i int) bool {
 // line's indicator) and Update's quit gate (confirmingQuit): quitting
 // with nothing dirty skips the confirmation entirely.
 func (m *model) hasUnsavedChanges() bool {
-	return len(m.edited) > 0 || len(m.noteEdited) > 0
+	return len(m.edited) > 0 || len(m.noteEdited) > 0 || m.orphansEdited
 }
 
 // tryQuit is the shared entry point for every quit key (Ctrl+Q, Nav's
@@ -992,6 +1004,9 @@ func (m *model) docMode() bool { return !m.outline && !m.searching }
 
 func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	defer m.syncDocScroll()
+	if m.updateOrphans(msg) {
+		return m, nil
+	}
 	switch v := msg.(type) {
 	case navMsg:
 		switch v {
@@ -1625,6 +1640,10 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			// entirely instead of just leaving the picker).
 			return m, nil
 		}
+		if m.pickingOrphans {
+			// Same dual-dispatch guard as the link picker's below.
+			return m, nil
+		}
 		if m.pickingLinks {
 			// Same dual-dispatch guard as the buffer picker's list
 			// view just above: the focused List turns raw keys into
@@ -1699,6 +1718,8 @@ func (m *model) View() tui.Node {
 		return m.pickerView()
 	case m.pickingLinks:
 		return m.linkPickerView()
+	case m.pickingOrphans:
+		return m.orphanPickerView()
 	case m.replacing:
 		return m.replaceView()
 	case m.noteEditing:
@@ -1762,7 +1783,13 @@ func (m *model) navView() tui.Node {
 // full title in their place, since the hints are always one '?' away
 // and the title is otherwise unreadable.
 func (m *model) navStatusText(cursorTruncated bool) string {
-	head := fmt.Sprintf("%s%s  (%d cards)  —  ", m.path, m.dirtyMark(), len(m.cards))
+	head := fmt.Sprintf("%s%s  (%d cards)", m.path, m.dirtyMark(), len(m.cards))
+	if n := len(m.orphanedNotes()); n == 1 {
+		head += "  1 orphaned note (N)"
+	} else if n > 1 {
+		head += fmt.Sprintf("  %d orphaned notes (N)", n)
+	}
+	head += statusSep
 	if cursorTruncated {
 		return head + m.cards[m.cursor].Title
 	}
@@ -2025,6 +2052,7 @@ var helpSections = []helpSection{
 		{"enter", "edit card"},
 		{"o / O", "insert card below / above"},
 		{"n", "edit note"},
+		{"N", "orphaned notes: attach to this card / delete"},
 		{"f", "toggle todo flag"},
 		{"r", "toggle needs-review flag"},
 		{"u", "revert card"},
@@ -2234,6 +2262,8 @@ func (m *model) listEvent(e input.Event) tui.Msg {
 		return startBufferPickerMsg{}
 	case ke.Rune == 'l':
 		return startLinkPickerMsg{}
+	case ke.Rune == 'N':
+		return startOrphanPickerMsg{}
 	case ke.Rune == 'o':
 		return insertBelow
 	case ke.Rune == 'O':

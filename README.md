@@ -366,9 +366,16 @@ readable and diffable on its own, and meant to be committed alongside
 the source, not personal scratch. When several cards share a kind and
 title (two `func init()`, say), the second one's heading reads
 `# func#2: func init() {`, the third's `#3`, and so on, so each keeps
-its own note. Renaming a card, or adding an earlier card with the same
-title, moves a note off the card it was written for. Ctrl+S writes it alongside the
-source, but only once something in it has actually changed.
+its own note. Ctrl+S writes it alongside the source, but only once
+something in it has actually changed.
+
+Renaming a card, or adding an earlier card with the same title, leaves
+its note keyed to a card that's no longer there. The sidecar keeps such
+an **orphaned note**, and Nav's status line counts them ("2 orphaned
+notes (N)"). `N` lists them with their text: `Enter` attaches the
+selected one, flags and all, to the current card (refused if that card
+already has a note or flags of its own), and `d` deletes it. Either is
+an unsaved change until Ctrl+S.
 
 ## Following links
 

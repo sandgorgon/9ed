@@ -313,3 +313,46 @@ func TestKindForSeparatesDuplicateTitles(t *testing.T) {
 		t.Errorf("Marshal() = %q, want a \"# func#2: ...\" heading", s.Marshal())
 	}
 }
+
+func TestEntriesAndMove(t *testing.T) {
+	s := Parse([]byte("# func: Old()\nflags: todo\nthe note\n\n# func: Other()\nother\n"))
+	got := s.Entries()
+	if len(got) != 2 || got[0].Title != "Old()" || got[0].Body != "the note" || len(got[0].Flags) != 1 {
+		t.Fatalf("Entries = %+v", got)
+	}
+
+	if err := s.Move("func", "Old()", "func", "Other()"); err == nil {
+		t.Error("Move onto a card with its own note succeeded")
+	}
+	if err := s.Move("func", "Gone()", "func", "New()"); err == nil {
+		t.Error("Move of a missing note succeeded")
+	}
+	if err := s.Move("func", "Old()", "func", "New()"); err != nil {
+		t.Fatalf("Move: %v", err)
+	}
+	if _, ok := s.Get("func", "Old()"); ok {
+		t.Error("the old key still has the note")
+	}
+	if body, _ := s.Get("func", "New()"); body != "the note" || !s.HasFlag("func", "New()", "todo") {
+		t.Errorf("new key: body %q, todo %v; want the note and its flag", body, s.HasFlag("func", "New()", "todo"))
+	}
+	if want := "# func: New()\nflags: todo\nthe note\n\n# func: Other()\nother\n"; string(s.Marshal()) != want {
+		t.Errorf("Marshal = %q, want the note in its old place", s.Marshal())
+	}
+	// An empty entry left on the target (an emptied note) doesn't block
+	// the move, and moving onto itself is a no-op.
+	s.Set("func", "Empty()", "")
+	if err := s.Move("func", "Other()", "func", "Empty()"); err != nil {
+		t.Fatalf("Move onto an empty entry: %v", err)
+	}
+	if body, _ := s.Get("func", "Empty()"); body != "other" || s.Len() != 2 {
+		t.Errorf("after moving onto an empty entry: body %q, %d notes", body, s.Len())
+	}
+	if err := s.Move("func", "Empty()", "func", "Empty()"); err != nil {
+		t.Errorf("Move onto itself: %v", err)
+	}
+	var nilSidecar *Sidecar
+	if nilSidecar.Entries() != nil {
+		t.Error("nil.Entries() != nil")
+	}
+}
