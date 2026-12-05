@@ -202,3 +202,28 @@ func TestP9RequestsForAnEarlierFileAreRefused(t *testing.T) {
 		t.Errorf("a write for the open file was refused: %v", err)
 	}
 }
+
+// TestQueuedSaveIsNotAConflict: Ctrl+S pressed while a save is writing
+// queues a second save, which must not take the first save's own write
+// for another program's change.
+func TestQueuedSaveIsNotAConflict(t *testing.T) {
+	m, path := saveTestModel(t, "f.md", "# A\n\na\n")
+	m.disk = statDisk(m.loc)
+	m.setEdited(0, "# A\n\nfirst\n")
+	first := m.requestSave()
+	m.setEdited(0, "# A\n\nsecond, longer\n")
+	if cmd := m.requestSave(); cmd != nil {
+		t.Fatal("a second save started while one is writing")
+	}
+	next := m.applySaveDone(first().(saveDoneMsg))
+	if next == nil {
+		t.Fatal("the queued save didn't start")
+	}
+	m.applySaveDone(next().(saveDoneMsg))
+	if m.diskConflict {
+		t.Fatal("the queued save reported the first save's write as a conflict")
+	}
+	if got := readString(t, path); got != "# A\n\nsecond, longer\n" {
+		t.Errorf("disk = %q, want the later edit", got)
+	}
+}

@@ -155,7 +155,7 @@ func TestCtlUnknownCommand(t *testing.T) {
 // writing is answered by the save queued behind it, which includes
 // edits made since — not by the one already under way.
 func TestCtlSaveDuringSave(t *testing.T) {
-	m, path := saveTestModel(t, "f.md", "# A\n\nalpha\n")
+	m, path := saveTestModel(t, "f.md", "# A\n\na\n")
 	m.disk = statDisk(m.loc)
 	m.setEdited(0, "# A\n\nfirst\n")
 	first := m.requestSave()
