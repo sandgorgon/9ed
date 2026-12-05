@@ -1,6 +1,7 @@
 package deck
 
 import (
+	"bytes"
 	"unicode/utf8"
 
 	kast "github.com/sandgorgon/9sh/kyu/ast"
@@ -52,6 +53,16 @@ func (KyuSegmenter) Segment(src []byte) []Card {
 	for _, s := range prog.Stmts {
 		tok, kind := kyuStmtTok(s)
 		start := kyuOffset(src, lineStarts, tok.Line, tok.Col)
+		// A card starts at the beginning of a line: indentation before a
+		// statement goes with it, and a statement that shares its line
+		// with the one before (`a := 1; b := 2`) stays in that card.
+		// Editing and saving rely on every card but the last ending with
+		// a newline.
+		lineStart := bytes.LastIndexByte(src[:start], '\n') + 1
+		if !kyuBlank(src[lineStart:start]) && len(stmts) > 0 {
+			continue
+		}
+		start = lineStart
 		// Only "define" gets a Name: it's the one statement kind that
 		// actually introduces a new identifier. "assign" mutates an
 		// existing one (and its Target can be an arbitrary FieldAccess
@@ -80,6 +91,16 @@ func (KyuSegmenter) Segment(src []byte) []Card {
 		cards = append(cards, Card{Title: s.title, Span: [2]int{s.spanStart, end}, Kind: s.kind, Name: s.name})
 	}
 	return cards
+}
+
+// kyuBlank reports whether b is only spaces and tabs.
+func kyuBlank(b []byte) bool {
+	for _, c := range b {
+		if c != ' ' && c != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 // kyuStmtTok returns s's own boundary token (the token whose (line, col)

@@ -21,23 +21,23 @@ func (m *model) reassemble() []byte {
 	var buf bytes.Buffer
 	buf.Grow(len(m.src))
 	for i, c := range m.cards {
-		content := m.src[c.Span[0]:c.Span[1]]
+		orig := m.src[c.Span[0]:c.Span[1]]
+		content := orig
 		if v, ok := m.edited[i]; ok {
 			content = []byte(v)
+			// A card that ended with a newline and was edited into one
+			// that doesn't (the last keystroke left the cursor mid-line
+			// at the card's end) gets it back. Without this, the next
+			// card's first line is glued onto this one — observed live:
+			// an edited var-block card missing its trailing '\n'
+			// swallowed the following card entirely into a comment once
+			// reassembled and re-parsed. An untouched card is written
+			// exactly as read.
+			if i < len(m.cards)-1 && len(content) > 0 && content[len(content)-1] != '\n' && bytes.HasSuffix(orig, []byte("\n")) {
+				content = append(content, '\n')
+			}
 		}
 		buf.Write(content)
-		// A card's original span always ends at the next card's start,
-		// which (for every current Segmenter) is a line boundary — so
-		// content ending without '\n' only happens after an edit that
-		// stripped the trailing newline (e.g. the user's last keystroke
-		// left the cursor mid-line at the card's end). Without this,
-		// that missing newline silently glues the next card's first
-		// line onto this one — observed live: an edited var-block card
-		// missing its trailing '\n' swallowed the following card
-		// entirely into a comment once reassembled and re-parsed.
-		if i < len(m.cards)-1 && len(content) > 0 && content[len(content)-1] != '\n' {
-			buf.WriteByte('\n')
-		}
 	}
 	return buf.Bytes()
 }
