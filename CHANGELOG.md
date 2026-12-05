@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.15.0 - 2026-12-05
+
+- 9ed sets the terminal's window title, which is what a terminal tab or
+  a 9mux pane shows: `9ed: <file>` while editing, with ` [unsaved]`
+  added when there are unsaved changes, and `9ed: browsing <dir>/` in
+  the directory browser. The terminal's previous title comes back when
+  9ed exits.
+
 ## 0.14.2 - 2026-12-04
 
 - Upgrades `tui` to v0.17.0, which lets an app set the terminal's window
