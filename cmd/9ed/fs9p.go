@@ -2,6 +2,10 @@
 // buffer, served as:
 //
 //	/tag                status line: path, card count, dirty state
+//	/body               the whole file as it stands, unsaved edits
+//	                    included
+//	/ctl                write-only; "save", "save!", "reload", "reload!"
+//	                    (see p9CtlMsg)
 //	/goto               write-only; jump to a line (plumb.go, item 3)
 //	/cards/<n>/title
 //	/cards/<n>/body     writable as of M8 — see cardBodyFile
@@ -27,6 +31,7 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 
 	p9 "github.com/sandgorgon/9p"
 	"github.com/sandgorgon/9p/server"
@@ -48,6 +53,28 @@ type bufferFS struct {
 	// see p9GotoMsg's doc comment (plumb.go) and gotoFile below. Also
 	// nil-safe the same way.
 	gotos chan<- p9GotoMsg
+
+	// ctls is /ctl's Close-time commit, the same shape again — see
+	// p9CtlMsg.
+	ctls chan<- p9CtlMsg
+}
+
+// p9CtlMsg is a command written to /ctl, committed at Close like a
+// /goto request:
+//
+//	save      save the file, as Ctrl+S does; refused if it changed on
+//	          disk since it was read
+//	save!     save it even so, overwriting the change
+//	reload    read it again from disk; refused with unsaved edits
+//	reload!   read it again, dropping unsaved edits
+//
+// result is answered once the command has finished — for save, once
+// the file is written (or the write failed) — so a script's next step
+// sees its effect.
+type p9CtlMsg struct {
+	gen    int // the buffer's fileGen when the command was written (see p9WriteMsg)
+	cmd    string
+	result chan<- error
 }
 
 // p9GotoMsg is gotoFile's Close-time "jump to this line" request —
@@ -129,8 +156,12 @@ func (d *dirFile) Walk(ctx context.Context, name string) (server.File, error) {
 		switch name {
 		case "tag":
 			return &objFile{name: "tag", content: d.fs.tagContent}, nil
+		case "body":
+			return &objFile{name: "body", content: d.fs.bodyContent}, nil
+		case "ctl":
+			return newCtlFile(d.fs), nil
 		case "goto":
-			return &gotoFile{fs: d.fs}, nil
+			return newGotoFile(d.fs), nil
 		case "cards":
 			return &dirFile{fs: d.fs, kind: kindCards}, nil
 		}
@@ -185,6 +216,12 @@ func (d *dirFile) cardField(field cardFieldKind) func() []byte {
 	}
 }
 
+// bodyContent is the whole file as a save would write it now.
+func (fs *bufferFS) bodyContent() []byte {
+	s := fs.view.snapshot()
+	return reassembleCards(s.src, s.cards, s.edited)
+}
+
 func (fs *bufferFS) tagContent() []byte {
 	s := fs.view.snapshot()
 	dirty := ""
@@ -211,6 +248,8 @@ func (d *dirFile) Read(ctx context.Context, offset int64, p []byte) (int, error)
 	case kindRoot:
 		entries = []p9.Stat{
 			{Qid: p9.Qid{Type: p9.QTFILE}, Mode: 0o444, Name: "tag"},
+			{Qid: p9.Qid{Type: p9.QTFILE}, Mode: 0o444, Name: "body"},
+			{Qid: p9.Qid{Type: p9.QTFILE}, Mode: 0o222, Name: "ctl"},
 			{Qid: p9.Qid{Type: p9.QTFILE}, Mode: 0o222, Name: "goto"},
 			{Qid: p9.Qid{Type: p9.QTDIR}, Mode: p9.DMDIR | 0o555, Name: "cards"},
 		}
@@ -394,61 +433,65 @@ func (f *cardBodyFile) Close() error {
 	return <-result
 }
 
-// gotoFile is /goto: write-only, accumulating a write buffer (parsed by
-// parseGotoRequest, plumb.go) that Close commits as a jump request —
-// the same accumulate-then-commit-on-Close shape as cardBodyFile, minus
-// the read side (there's nothing meaningful to read back from a
-// fire-and-forget control file).
-type gotoFile struct {
-	fs *bufferFS
+// cmdFile is a write-only control file: Open(OWRITE) arms a write
+// buffer, and Close hands what was written to commit, blocking until
+// it has been applied — the same accumulate-then-commit-on-Close shape
+// as cardBodyFile, minus the read side (there's nothing meaningful to
+// read back from a control file). available reports whether the
+// buffer takes commands of this kind at all (false in tests that build
+// a bufferFS without the channel).
+type cmdFile struct {
+	name      string
+	available func() bool
+	commit    func(req []byte) error
 
 	writeBuf  []byte
 	writeMode bool
 }
 
-func (f *gotoFile) Qid() p9.Qid {
-	return p9.Qid{Type: p9.QTFILE, Path: qidPath("file/goto")}
+func (f *cmdFile) Qid() p9.Qid {
+	return p9.Qid{Type: p9.QTFILE, Path: qidPath("file/" + f.name)}
 }
 
-func (f *gotoFile) Stat(ctx context.Context) (p9.Stat, error) {
-	return p9.Stat{Qid: f.Qid(), Mode: 0o222, Name: "goto"}, nil
+func (f *cmdFile) Stat(ctx context.Context) (p9.Stat, error) {
+	return p9.Stat{Qid: f.Qid(), Mode: 0o222, Name: f.name}, nil
 }
 
-func (f *gotoFile) WStat(ctx context.Context, st p9.Stat) error {
-	return fmt.Errorf("fs9p: goto: WStat not supported")
+func (f *cmdFile) WStat(ctx context.Context, st p9.Stat) error {
+	return fmt.Errorf("fs9p: %s: WStat not supported", f.name)
 }
 
-func (f *gotoFile) Walk(ctx context.Context, name string) (server.File, error) {
-	return nil, fmt.Errorf("fs9p: goto is not a directory")
+func (f *cmdFile) Walk(ctx context.Context, name string) (server.File, error) {
+	return nil, fmt.Errorf("fs9p: %s is not a directory", f.name)
 }
 
-func (f *gotoFile) Open(ctx context.Context, mode p9.Mode) error {
+func (f *cmdFile) Open(ctx context.Context, mode p9.Mode) error {
 	switch mode & 3 {
 	case p9.OWRITE, p9.ORDWR:
-		if f.fs.gotos == nil {
-			return fmt.Errorf("fs9p: goto: write support unavailable")
+		if !f.available() {
+			return fmt.Errorf("fs9p: %s: write support unavailable", f.name)
 		}
 		f.writeMode = true
 		f.writeBuf = nil
 	default:
-		return fmt.Errorf("fs9p: goto: write-only")
+		return fmt.Errorf("fs9p: %s: write-only", f.name)
 	}
 	return nil
 }
 
-func (f *gotoFile) Create(ctx context.Context, name string, perm p9.Mode, mode p9.Mode) (server.File, error) {
-	return nil, fmt.Errorf("fs9p: goto is not a directory")
+func (f *cmdFile) Create(ctx context.Context, name string, perm p9.Mode, mode p9.Mode) (server.File, error) {
+	return nil, fmt.Errorf("fs9p: %s is not a directory", f.name)
 }
 
-func (f *gotoFile) Read(ctx context.Context, offset int64, p []byte) (int, error) {
-	return 0, fmt.Errorf("fs9p: goto: write-only")
+func (f *cmdFile) Read(ctx context.Context, offset int64, p []byte) (int, error) {
+	return 0, fmt.Errorf("fs9p: %s: write-only", f.name)
 }
 
 // Write accumulates writeBuf, same WriteAt-style semantics as
 // cardBodyFile.Write — see its own comment.
-func (f *gotoFile) Write(ctx context.Context, offset int64, p []byte) (int, error) {
+func (f *cmdFile) Write(ctx context.Context, offset int64, p []byte) (int, error) {
 	if !f.writeMode {
-		return 0, fmt.Errorf("fs9p: goto: not open for writing")
+		return 0, fmt.Errorf("fs9p: %s: not open for writing", f.name)
 	}
 	end := offset + int64(len(p))
 	if end > int64(len(f.writeBuf)) {
@@ -460,30 +503,53 @@ func (f *gotoFile) Write(ctx context.Context, offset int64, p []byte) (int, erro
 	return len(p), nil
 }
 
-func (f *gotoFile) Remove(ctx context.Context) error {
-	return fmt.Errorf("fs9p: goto: remove not supported")
+func (f *cmdFile) Remove(ctx context.Context) error {
+	return fmt.Errorf("fs9p: %s: remove not supported", f.name)
 }
 
-// Close parses the written request and, unless it names a file other
-// than the one already open — 9ed is single-buffer, so it genuinely
-// can't act on that rather than silently ignoring it — commits it as a
-// p9GotoMsg and blocks until the tui event loop has actually applied it
-// (same blocking-Close contract as cardBodyFile.Close).
-func (f *gotoFile) Close() error {
+func (f *cmdFile) Close() error {
 	if !f.writeMode {
 		return nil
 	}
-	target, line, err := parseGotoRequest(string(f.writeBuf))
-	if err != nil {
-		return err
+	return f.commit(f.writeBuf)
+}
+
+// newGotoFile is /goto (see parseGotoRequest, plumb.go): a jump
+// request, refused unless it names the file already open — 9ed is
+// single-buffer, so it genuinely can't act on another file rather than
+// silently ignoring it. Close blocks until the jump is applied.
+func newGotoFile(fs *bufferFS) *cmdFile {
+	return &cmdFile{
+		name:      "goto",
+		available: func() bool { return fs.gotos != nil },
+		commit: func(req []byte) error {
+			target, line, err := parseGotoRequest(string(req))
+			if err != nil {
+				return err
+			}
+			s := fs.view.snapshot()
+			if target != "" && resolveArg(target) != s.loc {
+				return fmt.Errorf("fs9p: goto: %q is not the open file (%q) — 9ed is single-buffer, can't switch files", target, s.path)
+			}
+			result := make(chan error)
+			fs.gotos <- p9GotoMsg{gen: s.gen, line: line, result: result}
+			return <-result
+		},
 	}
-	s := f.fs.view.snapshot()
-	if target != "" && resolveArg(target) != s.loc {
-		return fmt.Errorf("fs9p: goto: %q is not the open file (%q) — 9ed is single-buffer, can't switch files", target, s.path)
+}
+
+// newCtlFile is /ctl: one command per open (see p9CtlMsg), surrounding
+// whitespace ignored. Close blocks until the command has finished.
+func newCtlFile(fs *bufferFS) *cmdFile {
+	return &cmdFile{
+		name:      "ctl",
+		available: func() bool { return fs.ctls != nil },
+		commit: func(req []byte) error {
+			result := make(chan error)
+			fs.ctls <- p9CtlMsg{gen: fs.view.snapshot().gen, cmd: strings.TrimSpace(string(req)), result: result}
+			return <-result
+		},
 	}
-	result := make(chan error)
-	f.fs.gotos <- p9GotoMsg{gen: s.gen, line: line, result: result}
-	return <-result
 }
 
 func qidPath(key string) uint64 {

@@ -68,6 +68,12 @@ running 9ed can also be jumped to a line from outside via its 9P
 server's writable /goto file, or from another instance via the buffer
 picker's plumb prompt (see below).
 
+Each running 9ed serves its buffer over 9P at
+$XDG_RUNTIME_DIR/9ed/<pid>.sock: /tag, /body (the whole file with
+unsaved edits), /cards/<n>/{title,lang,body} (body is writable),
+/goto, and /ctl, which takes save, save! (overwrite a file changed on
+disk), reload, or reload! (drop unsaved edits).
+
 Under a 9sh session started with -listen-unix ($_9SH_UNIX_SOCK), a
 relative path is still a file on disk, from the working directory
 (the one 9sh's cd() put you in). An absolute path whose first element
@@ -208,7 +214,9 @@ func run() int {
 
 	writes := make(chan p9WriteMsg)
 	gotos := make(chan p9GotoMsg)
+	ctls := make(chan p9CtlMsg)
 	m := newModel(loc.String(), src, seg, seg.Segment(src), writes, gotos)
+	m.ctls = ctls
 	m.loc = loc
 	// The .9an sidecar is optional and best-effort — no such file (the
 	// common case) or any read failure just means no notes for this
@@ -233,7 +241,7 @@ func run() int {
 	// The 9P surface is best-effort, not required to edit: a runtime
 	// dir we can't create/listen on (e.g. an unwritable $XDG_RUNTIME_DIR)
 	// degrades to "no scripting API this session," not a refusal to edit.
-	if stop, err := serveBuffer(m.view, m.loc, writes, gotos); err != nil {
+	if stop, err := serveBuffer(m.view, m.loc, writes, gotos, ctls); err != nil {
 		fmt.Fprintln(os.Stderr, "9ed: warning: 9p server disabled:", err)
 	} else {
 		defer stop()
@@ -599,6 +607,15 @@ type model struct {
 	// single-goroutine convention as writes.
 	gotos chan p9GotoMsg
 
+	// ctls is /ctl's Close-time commit (see fs9p.go's p9CtlMsg), read
+	// by Init's waitForP9Ctl Cmd — nil (never read) unless run() sets it.
+	// ctlSaves are the /ctl saves waiting on the save under way, and
+	// ctlQueuedSaves those waiting on the one queued behind it;
+	// ctlReloads wait on the reload under way. Each is answered when
+	// its save or reload finishes (see answerCtlSaves, applyReload).
+	ctls                                 chan p9CtlMsg
+	ctlSaves, ctlQueuedSaves, ctlReloads []chan<- error
+
 	// width is the terminal's column count, kept current by resizes
 	// (see navrow.go's waitForResize) so navView can fit each row to it.
 	// 0 means unknown — rows are then left whole, as in tests.
@@ -843,7 +860,7 @@ func (m *model) statusBarNode(text string, fg cell.Style) tui.Node {
 }
 
 func (m *model) Init() tui.Cmd {
-	return tui.Batch(waitForP9Write(m.writes), waitForP9Goto(m.gotos), waitForResize(m.resizes))
+	return tui.Batch(waitForP9Write(m.writes), waitForP9Goto(m.gotos), waitForP9Ctl(m.ctls), waitForResize(m.resizes))
 }
 
 // WindowTitle implements tui.WindowTitler: the file being edited,
@@ -877,6 +894,17 @@ func waitForP9Write(writes <-chan p9WriteMsg) tui.Cmd {
 func waitForP9Goto(gotos <-chan p9GotoMsg) tui.Cmd {
 	return func() tui.Msg {
 		req, ok := <-gotos
+		if !ok {
+			return nil
+		}
+		return req
+	}
+}
+
+// waitForP9Ctl is waitForP9Write's counterpart for /ctl.
+func waitForP9Ctl(ctls <-chan p9CtlMsg) tui.Cmd {
+	return func() tui.Msg {
+		req, ok := <-ctls
 		if !ok {
 			return nil
 		}
@@ -1285,6 +1313,9 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 		m.goToLine(v.line)
 		v.result <- nil
 		return m, waitForP9Goto(m.gotos)
+
+	case p9CtlMsg:
+		return m, tui.Batch(m.applyCtl(v), waitForP9Ctl(m.ctls))
 
 	case startSearchMsg:
 		m.cancelPendingNav()

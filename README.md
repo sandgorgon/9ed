@@ -37,8 +37,9 @@ in a themed gutter, syntax highlighting for every language it segments (see
 mode (see [Mouse support](#mouse-support) below), atomic save, a runtime
 light/dark theme toggle (`t`), soft line wrap in Edit mode (`w`/`Ctrl+W`,
 see [Line wrapping](#line-wrapping) below), a 9P server
-surface for a running buffer with a writable `/cards/<n>/body` and
-`/goto`, namespace-aware open/save (relative paths from the working
+surface for a running buffer with writable card bodies, `/goto` and a
+`/ctl` to save and reload (see [Scripting a buffer](#scripting-a-buffer)),
+namespace-aware open/save (relative paths from the working
 directory, absolute ones through 9sh's namespace when it has them) with
 support for opening a nonexistent path to create a new file (see
 [Namespace-aware file I/O](#namespace-aware-file-io) below), and card
@@ -235,7 +236,7 @@ what the buffer picker/inspect views are actually for.
   `Segmenter`, recomputed from the bytes, never stored.
 - Every running buffer serves its own state over 9P
   (`github.com/sandgorgon/9p/server`) — `/cards/<n>/{title,body,lang}`,
-  `/tag` — so scripting a buffer (from `kyu`, or any shell) is a matter of
+  `/tag`, `/body`, `/ctl` — so scripting a buffer (from `kyu`, or any shell) is a matter of
   reading and writing files, not calling into an editor-specific API.
 - Languages: Markdown, Go, Bash, C/C++, Haskell, `kyu`, Python, Rust,
   JavaScript/TypeScript, YAML, and TOML. Go and `kyu` get real AST-based
@@ -511,7 +512,8 @@ keep a title stack, which most xterm-compatible ones do).
 output, so pasting a build error's position as the argument just works.
 
 A running 9ed can also be plumbed into from outside: its 9P surface
-(see below) exposes a writable `/goto`. Writing a bare line number
+(see [Scripting a buffer](#scripting-a-buffer)) exposes a writable
+`/goto`. Writing a bare line number
 ("`42`") jumps within whatever file is already open; writing
 `path:42` additionally checks that `path` names that same file. 9ed is
 still single-buffer, so it can never switch files — a mismatched path
@@ -524,6 +526,32 @@ an absolute path is the reliable form. A write to `/cards/<n>/body` or
 `/goto` that lands after the buffer has switched files (a link
 followed, `Ctrl+O`) is rejected too, rather than applied to the new
 file.
+
+## Scripting a buffer
+
+Each running 9ed serves its buffer over 9P on a Unix socket,
+`$XDG_RUNTIME_DIR/9ed/<pid>.sock` (or `/tmp/9ed-<uid>/<pid>.sock`
+without `XDG_RUNTIME_DIR`; see
+[Cross-instance buffer picker](#cross-instance-buffer-picker) for how
+instances find each other):
+
+| File | |
+|---|---|
+| `/tag` | the file, card count, and `unsaved` if it has unsaved edits |
+| `/body` | the whole file as a save would write it now, unsaved edits included |
+| `/cards/<n>/title`, `/lang` | card `n`'s title and kind |
+| `/cards/<n>/body` | card `n`'s text; writing it replaces the card's text (an unsaved edit) |
+| `/goto` | write `42` or `path:42` to jump (see [Plumbing](#plumbing)) |
+| `/ctl` | write a command: `save`, `save!`, `reload` or `reload!` |
+
+`/ctl` commands do what the keys do. `save` is `Ctrl+S`: it's refused
+if the file changed on disk since 9ed read it, and `save!` overwrites
+it anyway. `reload` reads the file from disk again and is refused
+while the buffer has unsaved edits; `reload!` drops them. Closing
+`/ctl`, `/goto` or a card body after writing blocks until 9ed has
+done it, and the close fails with the reason if it couldn't — so a
+script that edits a card body and then writes `save` knows the file is
+on disk when the second close returns.
 
 ## Directory browsing
 
