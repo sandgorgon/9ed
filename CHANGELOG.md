@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.17.1 - 2026-12-05
+
+- **Fixed: a false "file changed on disk" after saving twice quickly.**
+  A save asked for while another was still writing (`Ctrl+S` pressed
+  again, or `save` written to `/ctl`) took the first save's own write
+  for another program's change and refused. Nothing was lost, and
+  `Ctrl+S` again saved. Present since 0.16.0.
+
 ## 0.17.0 - 2026-12-05
 
 - **New languages.** Python (`.py`, `.pyi`, `.pyw`), Rust (`.rs`),
