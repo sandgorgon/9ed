@@ -49,11 +49,8 @@ type dirEntry struct {
 // group — the conventional file-picker order.
 func listDir(path string) ([]dirEntry, error) {
 	var entries []dirEntry
-	if stats, ok := nsListDir(path); ok {
-		entries = make([]dirEntry, len(stats))
-		for i, st := range stats {
-			entries[i] = dirEntry{name: st.Name, isDir: st.Mode.IsDir()}
-		}
+	if nsEntries, ok := nsListDir(path); ok {
+		entries = nsEntries
 	} else {
 		des, err := os.ReadDir(path)
 		if err != nil {

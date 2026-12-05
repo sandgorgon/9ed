@@ -39,16 +39,9 @@ package main
 
 import (
 	"fmt"
-	"io"
-	"io/fs"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
-
-	p9 "github.com/sandgorgon/9p"
-	"github.com/sandgorgon/9p/client"
 )
 
 // nsSockEnv names the environment variable 9sh exports when started
@@ -97,135 +90,66 @@ func nsPathElems(path string) []string {
 	return append([]string{"local"}, splitElems(path)...)
 }
 
-// splitParent splits elems into its parent directory's elements and its
-// final component, reporting ok=false when elems is empty — the
-// namespace root (or /local) itself, which isn't a file to open or
-// overwrite.
-func splitParent(elems []string) (dir []string, name string, ok bool) {
+// nsClaim decides, by today's try-the-namespace-first rules, whether
+// the namespace answers for a file at path: it does if a namespace is
+// reachable and the file's parent directory resolves there. An
+// absolute path whose parent doesn't resolve isn't the namespace's
+// (found=false: use the OS). A relative path's parent is under /local,
+// so one that doesn't resolve is an error (found=true, err set) rather
+// than a fallback to the OS working directory. nsPath is the absolute
+// namespace path to hand to nsFS.
+func nsClaim(path string) (nsPath string, found bool, err error) {
+	if !namespace.available() {
+		return "", false, nil
+	}
+	elems := nsPathElems(path)
 	if len(elems) == 0 {
-		return nil, "", false
+		return "", false, nil // the root or /local itself, not a file
 	}
-	return elems[:len(elems)-1], elems[len(elems)-1], true
-}
-
-// dialNamespace dials 9sh's namespace socket (from $_9SH_UNIX_SOCK) and
-// attaches to it, returning the client and its root Fid. Every ns*
-// function here calls this independently and closes the client when
-// done, rather than holding one open for 9ed's whole lifetime — Save
-// happens rarely enough that a fresh dial each time is simpler than
-// tracking whether a cached connection (or 9sh itself) is still alive.
-func dialNamespace() (*client.Client, *client.Fid, error) {
-	sock := os.Getenv(nsSockEnv)
-	if sock == "" {
-		return nil, nil, fmt.Errorf("nsopen: %s not set", nsSockEnv)
-	}
-	c, err := client.Dial("unix", sock)
-	if err != nil {
-		return nil, nil, err
-	}
-	root, err := c.Attach("9ed", "")
-	if err != nil {
-		c.Close()
-		return nil, nil, err
-	}
-	return c, root, nil
-}
-
-// nsReadFile attempts to read path through 9sh's namespace (see the
-// package doc comment for how path resolves). found reports whether
-// the namespace has anything to say about path at all; when found is
-// false, the caller must fall back to plain os.ReadFile — either no
-// namespace is reachable at all, or path was absolute and the
-// namespace doesn't claim it, so it should be read as a real OS path
-// instead.
-//
-// When found is true, err distinguishes a successful read (err == nil)
-// from "the location is real but this file doesn't exist there yet"
-// (err wraps fs.ErrNotExist) from a genuine failure walking or reading
-// it. A relative path whose parent doesn't even resolve is the latter,
-// not a case that falls back to the real filesystem — that fallback
-// would have to go through cwd, which this package deliberately never
-// does (see the package doc comment).
-func nsReadFile(path string) (data []byte, found bool, err error) {
-	c, root, dialErr := dialNamespace()
-	if dialErr != nil {
-		return nil, false, nil
-	}
-	defer c.Close()
-
-	dir, name, ok := splitParent(nsPathElems(path))
-	if !ok {
-		return nil, false, nil // the root/`/local` itself, not a file
-	}
-
-	dirFid, walkErr := root.Walk(dir...)
-	if walkErr != nil {
+	nsPath = "/" + strings.Join(elems, "/")
+	parent := "/" + strings.Join(elems[:len(elems)-1], "/")
+	if _, statErr := namespace.Stat(parent); statErr != nil {
 		if filepath.IsAbs(path) {
-			return nil, false, nil // not a namespace path; try the real fs
+			return "", false, nil // not a namespace path; try the real fs
 		}
-		return nil, true, fmt.Errorf("nsopen: %s: %w", path, walkErr)
+		return "", true, fmt.Errorf("nsopen: %s: %w", path, statErr)
 	}
-	defer dirFid.Clunk()
+	return nsPath, true, nil
+}
 
-	f, walkErr := dirFid.Walk(name)
-	if walkErr != nil {
-		return nil, true, fmt.Errorf("nsopen: %s: %w", path, fs.ErrNotExist)
+// nsReadFile reads path through 9sh's namespace when the namespace
+// claims it (see nsClaim). found=false means the caller must use
+// os.ReadFile instead. With found=true, err distinguishes a successful
+// read, "the directory is real but this file doesn't exist there yet"
+// (err wraps fs.ErrNotExist), and a real failure.
+func nsReadFile(path string) (data []byte, found bool, err error) {
+	nsPath, found, err := nsClaim(path)
+	if !found || err != nil {
+		return nil, found, err
 	}
-	defer f.Clunk()
-
-	// A 9P directory can be opened and read like a file — the "content"
-	// is its packed stat records — so os.ReadFile's EISDIR has to be
-	// reproduced here by hand, or a directory silently opens as a
-	// buffer of binary garbage (and, worse, would be saved back over).
-	// A failed Stat isn't treated as "not a directory": fall through
-	// and let the open/read report whatever is really wrong.
-	if st, statErr := f.Stat(); statErr == nil && st.Mode.IsDir() {
-		return nil, true, fmt.Errorf("nsopen: %s: %w", path, syscall.EISDIR)
-	}
-
-	file, err := f.OpenFile(p9.OREAD)
-	if err != nil {
-		return nil, true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	defer file.Close()
-
-	data, err = io.ReadAll(file)
-	if err != nil {
-		return nil, true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	return data, true, nil
+	data, err = namespace.ReadFile(nsPath)
+	return data, true, err
 }
 
 // nsIsDir reports whether path names a directory in 9sh's namespace.
-// found follows nsReadFile's contract: false means the namespace has
-// nothing to say (no namespace reachable, or an absolute path it doesn't
-// claim) and the caller should ask the OS instead; true means isDir is
-// the namespace's answer — including false for a path that doesn't
-// exist there, which is "not a directory", not an error.
+// found=false means the namespace has nothing to say (none reachable,
+// or an absolute path it doesn't claim) and the caller should ask the
+// OS; found=true means isDir is the namespace's answer — false for a
+// relative path that doesn't exist there, which is "not a directory",
+// not an error.
 func nsIsDir(path string) (isDir, found bool) {
-	c, root, err := dialNamespace()
-	if err != nil {
+	if !namespace.available() {
 		return false, false
 	}
-	defer c.Close()
-
 	elems := nsPathElems(path)
 	if len(elems) == 0 {
 		return false, false // the namespace root itself: let the OS answer
 	}
-	f, err := root.Walk(elems...)
+	info, err := namespace.Stat("/" + strings.Join(elems, "/"))
 	if err != nil {
-		if filepath.IsAbs(path) {
-			return false, false // not a namespace path; try the real fs
-		}
-		return false, true
+		return false, !filepath.IsAbs(path)
 	}
-	defer f.Clunk()
-	st, err := f.Stat()
-	if err != nil {
-		return false, true
-	}
-	return st.Mode.IsDir(), true
+	return info.isDir, true
 }
 
 // pathIsDir reports whether path is a directory, asking 9sh's namespace
@@ -240,146 +164,37 @@ func pathIsDir(path string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// nsListDir attempts to list path's entries by walking it in 9sh's
-// namespace and reading it as a directory. Unlike nsReadFile/
-// nsSaveFile, a Walk failure here always falls back to plain
-// os.ReadDir regardless of whether path was absolute or relative:
-// browsing is exploratory rather than a specific location the user
-// named, so degrading to the OS view (see browse.go's listDir) is the
-// more useful behavior than a hard failure.
-func nsListDir(path string) (entries []p9.Stat, ok bool) {
-	c, root, err := dialNamespace()
-	if err != nil {
+// nsListDir lists path's entries through 9sh's namespace. Unlike
+// nsReadFile, any failure falls back to the OS listing (ok=false),
+// relative path or not: browsing is exploratory, so degrading to the OS
+// view (see browse.go's listDir) is more useful than an error.
+func nsListDir(path string) (entries []dirEntry, ok bool) {
+	if !namespace.available() {
 		return nil, false
 	}
-	defer c.Close()
-
-	f, err := root.Walk(nsPathElems(path)...)
-	if err != nil {
-		return nil, false
-	}
-	defer f.Clunk()
-	dir, err := f.OpenFile(p9.OREAD)
-	if err != nil {
-		return nil, false
-	}
-	defer dir.Close()
-
-	entries, err = dir.ReadDir()
-	if err != nil {
-		return nil, false
-	}
-	return entries, true
+	entries, err := namespace.ReadDir("/" + strings.Join(nsPathElems(path), "/"))
+	return entries, err == nil
 }
 
-// nsSaveFile attempts to atomically write data to path through 9sh's
-// namespace: create a temp file alongside the target (see nsReadFile
-// for how the target resolves, and the package doc comment for why a
-// missing final component isn't itself a failure), then rename it into
-// place via WStat. dirfs (the usual backing for /local — see 9sh's
-// cmd/9sh/main.go bootstrap) implements a Name-only WStat as a plain
-// os.Rename, which already replaces an existing destination atomically
-// on POSIX — the same guarantee save.go's atomicWriteOS relies on for
-// the plain-OS path, just carried over 9P instead of a direct syscall.
-//
-// found and err follow nsReadFile's contract: found=false means "not
-// applicable, fall back to atomicWriteOS" (no namespace reachable, or
-// an absolute path the namespace doesn't claim); found=true means the
-// namespace resolved the target's directory and committed to writing
-// there, so any err from that point on — including a relative path
-// whose directory doesn't resolve at all — is a real failure to
-// surface, not something to retry against the real filesystem.
+// nsSaveFile writes data to path through 9sh's namespace (see
+// nsFS.WriteFile) when the namespace claims it (see nsClaim).
+// found=false means "use atomicWriteOS"; found=true commits to err,
+// including a relative path whose directory doesn't resolve, which is
+// a failure to report rather than retry against the real filesystem.
 func nsSaveFile(path string, data []byte) (found bool, err error) {
-	c, root, dialErr := dialNamespace()
-	if dialErr != nil {
-		return false, nil
+	nsPath, found, err := nsClaim(path)
+	if !found || err != nil {
+		return found, err
 	}
-	defer c.Close()
-
-	dir, name, ok := splitParent(nsPathElems(path))
-	if !ok {
-		return false, nil // the root/`/local` itself isn't a file to overwrite
-	}
-
-	dirFid, walkErr := root.Walk(dir...)
-	if walkErr != nil {
-		if filepath.IsAbs(path) {
-			return false, nil // not a namespace path; try the real fs
-		}
-		return true, fmt.Errorf("nsopen: %s: %w", path, walkErr)
-	}
-
-	perm := p9.Mode(0o644)
-	if existing, err := dirFid.Walk(name); err == nil {
-		if st, err := existing.Stat(); err == nil {
-			perm = st.Mode & p9.DMPerm
-		}
-		existing.Clunk()
-	}
-
-	tmpName := fmt.Sprintf(".9ed-%d", rand.Int63())
-	// CreateFile repositions dirFid itself onto the newly created file
-	// (Tcreate's wire semantics — see client.Fid.Create's doc), so
-	// dirFid is reused below for both the write and the WStat rename;
-	// every exit path clunks it exactly once, via either Remove
-	// (cleaning up the half-written temp file, mirroring atomicWriteOS's
-	// own deferred os.Remove) or the final Close.
-	tmpFile, err := dirFid.CreateFile(tmpName, perm, p9.OWRITE)
-	if err != nil {
-		dirFid.Clunk()
-		return true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	if _, err := tmpFile.Write(data); err != nil {
-		dirFid.Remove()
-		return true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	if err := dirFid.WStat(p9.Stat{
-		Mode:   p9.Mode(^uint32(0)), // don't touch
-		Length: ^uint64(0),          // don't touch
-		Name:   name,
-	}); err != nil {
-		dirFid.Remove()
-		return true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	return true, nil
+	return true, namespace.WriteFile(nsPath, data)
 }
 
-// nsRemoveFile deletes path through 9sh's namespace — the removal
-// counterpart to nsSaveFile, with the same found/err contract: found=
-// false means "not a namespace path, try the real fs", found=true
-// commits to err. A file that doesn't exist is not an error (nothing
-// to remove is the desired end state), matching removeFile's own
-// os.IsNotExist tolerance.
+// nsRemoveFile deletes path through 9sh's namespace, with nsSaveFile's
+// found/err contract. A file that doesn't exist is not an error.
 func nsRemoveFile(path string) (found bool, err error) {
-	c, root, dialErr := dialNamespace()
-	if dialErr != nil {
-		return false, nil
+	nsPath, found, err := nsClaim(path)
+	if !found || err != nil {
+		return found, err
 	}
-	defer c.Close()
-
-	dir, name, ok := splitParent(nsPathElems(path))
-	if !ok {
-		return false, nil
-	}
-
-	dirFid, walkErr := root.Walk(dir...)
-	if walkErr != nil {
-		if filepath.IsAbs(path) {
-			return false, nil
-		}
-		return true, fmt.Errorf("nsopen: %s: %w", path, walkErr)
-	}
-	defer dirFid.Clunk()
-
-	target, walkErr := dirFid.Walk(name)
-	if walkErr != nil {
-		return true, nil // nothing there to remove
-	}
-	if err := target.Remove(); err != nil { // Remove clunks target either way
-		return true, fmt.Errorf("nsopen: %s: %w", path, err)
-	}
-	return true, nil
+	return true, namespace.Remove(nsPath)
 }
