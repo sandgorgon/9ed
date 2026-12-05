@@ -101,7 +101,7 @@ one-row-per-card outline instead):
   o / O        insert card below / above
   b            list other running 9ed buffers
   l            list links in current card; enter to follow
-  ^o           back to the file a link was followed from
+  ^o           back to where a link was followed from
   t            toggle light/dark theme
   w            toggle line wrap
   ^s           save; if the file changed on disk since it was read,
@@ -141,7 +141,9 @@ Link picker (entered with 'l' from Nav):
   What 'l' finds: path.go:42, path.go#name, [text](target),
   "@see Name" / "ref: Name", and https://... URLs (listed, not opened).
   Bare paths count only if the file exists. In code files only
-  comments are scanned. ^o returns after a follow.
+  comments are scanned. After the links come the cards that mention
+  this one (its ↩ badge); enter jumps there. ^o returns after any
+  jump.
 
 Buffer picker (entered with 'b' from Nav):
   j/k, ↑/↓     move
@@ -1190,7 +1192,7 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	case startLinkPickerMsg:
 		m.cancelPendingNav()
 		m.pickingLinks = true
-		m.linkList = m.currentCardLinks()
+		m.linkList = append(m.currentCardLinks(), m.mentionEntries()...)
 		m.linkCursor = 0
 		m.linkStatus = ""
 
@@ -1541,8 +1543,8 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 				m.jumpToMatch(-1)
 				return m, nil
 			}
-			// Ctrl+O: back to the file a cross-file link was followed
-			// from (see links.go's goBack) — available here too, not
+			// Ctrl+O: back to where a link was followed from (see
+			// links.go's goBack) — available here too, not
 			// just in Nav, because a "file:line" link lands in Edit
 			// mode. Refused with unsaved changes, like following.
 			if v.Mod&input.ModCtrl != 0 && v.Rune == 'o' {
@@ -2026,7 +2028,7 @@ var helpSections = []helpSection{
 		{"/", "search"},
 		{"b", "buffer picker"},
 		{"l", "links in this card"},
-		{"^o", "back to previous file (after a link)"},
+		{"^o", "back to where a link was followed from"},
 		{"t", "toggle theme"},
 		{"w", "toggle line wrap"},
 		{"q", "quit"},
@@ -2036,7 +2038,7 @@ var helpSections = []helpSection{
 		{"esc", "back to nav"},
 		{"^up / ^down", "prev / next card"},
 		{"^n / ^p", "next / prev search match"},
-		{"^o", "back to previous file (after a link)"},
+		{"^o", "back to where a link was followed from"},
 		{"^w", "toggle line wrap"},
 		{"^c", "copy selection"},
 		{"^x", "cut selection"},
@@ -2076,6 +2078,7 @@ var helpSections = []helpSection{
 		{"in code files", "only comments are scanned, never code or strings"},
 		{"following", "opens in place (needs saved changes) or hands off to"},
 		{"", "another 9ed that has the file open; ^o returns"},
+		{"↩ mentioned in", "a card that mentions this one; enter jumps there"},
 	}},
 	{"BUFFER PICKER (b)", [][2]string{
 		{"j/k, up/down", "move"},

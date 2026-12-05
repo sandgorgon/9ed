@@ -156,7 +156,7 @@ even installed it, or searching this page.
 | `/` | Search |
 | `b` | Open the buffer picker |
 | `l` | List the card's links; `Enter` follows one |
-| `Ctrl+O` | Back to the file a link was followed from |
+| `Ctrl+O` | Back to where a link was followed from |
 | `t` | Toggle light/dark theme |
 | `w` | Toggle line wrap in Edit mode (see [Line wrapping](#line-wrapping)) |
 | `q` | Quit |
@@ -169,7 +169,7 @@ even installed it, or searching this page.
 | `Esc` | Back to Nav |
 | `Ctrl+↑` / `Ctrl+↓` | Jump to the previous / next card, staying in Edit mode |
 | `Ctrl+N` / `Ctrl+P` | Next / previous search match |
-| `Ctrl+O` | Back to the file a link was followed from |
+| `Ctrl+O` | Back to where a link was followed from |
 | `Ctrl+W` | Toggle line wrap (see [Line wrapping](#line-wrapping)) |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | Copy / cut / paste the selection |
 | `Ctrl+S` | Save |
@@ -356,7 +356,9 @@ card's name — a lexical, not semantic, cross-reference scan (only
 so it's a hint, not a guarantee. Each row also tints by its most
 prominent badge (`needs-review`, then `todo`, then a reference, then a
 note) so a flagged or annotated card stands out from a plain one at a
-glance, not just by its glyph.
+glance, not just by its glyph. `l` lists the cards behind a `↩ N`
+after the card's own links (see [Following links](#following-links)),
+so you can jump to each one and `Ctrl+O` back.
 
 The `.9an` sidecar is itself plain markdown — a `# kind: title` heading
 per annotated card, an optional `flags: ...` line, then the note body —
@@ -400,8 +402,16 @@ replaces this instance's file rather than starting another. A relative path is t
 open file's directory and then each ancestor directory, nearest first
 (so a repo-root-relative `deck/golang.go:27` works from anywhere
 below the root). The link can land on a line (`file:42`), a card
-(`file:Name`, `file#heading`), or the first card. Each jump pushes the
-file and card you left onto a back-stack; `Ctrl+O` in Nav mode pops it.
+(`file:Name`, `file#heading`), or the first card.
+
+After the card's own links, the picker lists the cards that mention
+this one — the cards behind its `↩ N` badge, counted from the text as
+it is now, unsaved edits included. `Enter` jumps to one.
+
+Every jump from the picker, within the file or to another, pushes the
+file and card you left onto a back-stack, and `Ctrl+O` pops it: within
+the same file it just moves back, and to another file it reopens it
+(which needs saved changes, like following).
 
 A file in 9sh's namespace is only handed off to an instance started
 under the **same** namespace (its discovery file records that

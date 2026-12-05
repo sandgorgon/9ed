@@ -147,8 +147,14 @@ func TestLinkPickerSeesUnsavedEdits(t *testing.T) {
 	m.setEdited(2, "// @see Walrus\nfunc Beta() {}\n")
 	m.cursor = 2
 	m.Update(startLinkPickerMsg{})
-	if len(m.linkList) != 1 || m.linkList[0].card != 1 {
-		t.Errorf("linkList = %+v, want one link to card 1 from the unsaved edit", m.linkList)
+	var own []linkEntry
+	for _, e := range m.linkList {
+		if !e.refBy {
+			own = append(own, e)
+		}
+	}
+	if len(own) != 1 || own[0].card != 1 {
+		t.Errorf("links = %+v, want one link to card 1 from the unsaved edit", own)
 	}
 }
 
