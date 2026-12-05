@@ -4,8 +4,8 @@
 // that are otherwise single-key commands (j/k/g/G/o/O) are now query
 // text. A card matches if the query matches its Title *or* its body —
 // title-only matching was the M11-era gap: `/` could find "the function
-// named X" but never "the function that calls X". Matching is
-// case-insensitive regexp (regexp.Compile with a "(?i)" prefix), not
+// named X" but never "the function that calls X". Matching is a
+// smart-case regexp (see searchRegexp), not
 // fuzzy/subsequence scoring — a plain literal query still behaves like
 // the old substring search (Go's regexp matches anywhere in the string
 // by default), while also allowing real patterns when needed.
@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"unicode"
 
 	"github.com/sandgorgon/tui/input"
 	"github.com/sandgorgon/tui/tui"
@@ -70,15 +71,41 @@ func (m *model) searchKeyEvent(ke input.KeyEvent) tui.Msg {
 	return nil
 }
 
-// searchRegexp compiles query as a case-insensitive regexp — the same
-// default sensitivity the old plain-substring filter always used. ok is
+// searchRegexp compiles query as a regexp that ignores case unless
+// query has an uppercase letter of its own (smart case, as in Vim and
+// ripgrep): "walrus" finds Walrus, "Walrus" doesn't find walrus. A
+// letter that's part of an escape (\S, \W, \p{Lu}) doesn't count. ok is
 // false for a pattern that fails to compile (e.g. an unbalanced "(" typed
 // mid-query, still incomplete); callers treat that the same as "matches
 // nothing" rather than surfacing regexp.Compile's own error, since the
 // query is usually mid-edit, not finished, whenever this happens.
 func searchRegexp(query string) (re *regexp.Regexp, ok bool) {
-	re, err := regexp.Compile("(?i)" + query)
+	if !hasOwnUpper(query) {
+		query = "(?i)" + query
+	}
+	re, err := regexp.Compile(query)
 	return re, err == nil
+}
+
+// hasOwnUpper reports whether pattern has an uppercase letter outside
+// backslash escapes and \p{...}/\P{...} class names.
+func hasOwnUpper(pattern string) bool {
+	rs := []rune(pattern)
+	for i := 0; i < len(rs); i++ {
+		if rs[i] == '\\' {
+			i++
+			if i < len(rs) && (rs[i] == 'p' || rs[i] == 'P') && i+1 < len(rs) && rs[i+1] == '{' {
+				for i < len(rs) && rs[i] != '}' {
+					i++
+				}
+			}
+			continue
+		}
+		if unicode.IsUpper(rs[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // filteredIndices returns the indices into m.cards whose Title or body

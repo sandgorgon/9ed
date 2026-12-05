@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.17.0 - 2026-12-05
+
+- **New languages.** Python (`.py`, `.pyi`, `.pyw`), Rust (`.rs`),
+  JavaScript and TypeScript (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`,
+  `.mts`, `.cts`, `.tsx`), YAML (`.yaml`, `.yml`) and TOML (`.toml`)
+  are split into cards and highlighted. A card starts at a top-level
+  item and takes the comments, decorators and attributes above it;
+  runs of imports and of short statements are one card. Links are
+  found in their comments only.
+- **Fixed: saving a kyu file could change lines you hadn't edited.**
+  Two statements on one line (`a := 1; b := 2`) were split onto two
+  lines on save. This was in every version that split kyu files.
+- **Fixed: a crash opening a Markdown file whose heading isn't valid
+  UTF-8.**
+- **Jump to the cards that mention this one.** `l` lists, after the
+  card's own links, the cards behind its `↩ N` badge; `Enter` jumps to
+  one. `Ctrl+O` now also goes back after a jump within the same file.
+- The `↩ N` badges no longer show on the wrong cards after inserting a
+  card with `o`/`O` (until the next save).
+- **Orphaned notes.** A note whose card was renamed is counted on the
+  status line; `N` lists them, `Enter` attaches one to the current
+  card and `d` deletes it.
+- **Scripting:** a buffer's 9P server has `/body` (the whole file as a
+  save would write it) and `/ctl`, which takes `save`, `save!`,
+  `reload` and `reload!`. Closing `/ctl` waits until the command is
+  done and fails with the reason if it couldn't be.
+- Search ignores case unless the query has a capital letter.
+- `9ed a b` explains that 9ed edits one file per process.
+- `9ed -version` reports the real version for `go install` builds,
+  not `dev`.
+- The README is rewritten for new users: what 9ed is, install, a
+  short tour, then each feature by task.
+- Fuzz tests check that every splitter covers a file exactly and that
+  an unedited file saves back byte for byte.
+
 ## 0.16.0 - 2026-12-05
 
 - **Changed: which file a path names under 9sh.** A relative path is

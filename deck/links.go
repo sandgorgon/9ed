@@ -222,9 +222,10 @@ func commentRanges(src []byte, ext string) [][2]int {
 	switch ext {
 	case ".go":
 		return goCommentRanges(src)
-	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx":
+	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx",
+		".rs", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx":
 		return cCommentRanges(src)
-	case ".sh", ".bash", ".kyu", ".ky":
+	case ".sh", ".bash", ".kyu", ".ky", ".py", ".pyi", ".pyw", ".yaml", ".yml", ".toml":
 		return hashCommentRanges(src)
 	case ".hs":
 		return haskellCommentRanges(src)
@@ -254,14 +255,18 @@ func goCommentRanges(src []byte) [][2]int {
 	}
 }
 
-// cCommentRanges scans // and /* */ comments, skipping string and char
-// literals so a "//" inside one doesn't start a comment.
+// cCommentRanges scans // and /* */ comments — C, C++, Rust, JS/TS —
+// skipping string and char literals so a "//" inside one doesn't start
+// a comment. A backtick opens a JS template literal, which may span
+// lines; C and Rust have no backticks outside comments and strings.
 func cCommentRanges(src []byte) [][2]int {
 	var out [][2]int
 	for i := 0; i < len(src); {
 		switch {
 		case src[i] == '"' || src[i] == '\'':
 			i = skipQuoted(src, i, src[i], true, false)
+		case src[i] == '`':
+			i = skipQuoted(src, i, '`', true, true)
 		case src[i] == '/' && i+1 < len(src) && src[i+1] == '/':
 			j := i
 			for j < len(src) && src[j] != '\n' {

@@ -128,3 +128,15 @@ func TestReferences(t *testing.T) {
 		}
 	})
 }
+
+// TestReferencesInvalidUTF8Name: a card name that isn't valid UTF-8 (a
+// Markdown heading in a file that isn't) used to panic compiling its
+// regexp, crashing 9ed as the file opened.
+func TestReferencesInvalidUTF8Name(t *testing.T) {
+	src := []byte("# \x80\nbody\n# B\nsee B\n")
+	cards := MarkdownSegmenter{}.Segment(src)
+	refs := References(src, cards)
+	if len(refs) != len(cards) {
+		t.Fatalf("References = %v for %d cards", refs, len(cards))
+	}
+}

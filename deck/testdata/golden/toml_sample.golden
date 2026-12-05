@@ -1,0 +1,6 @@
+preamble  name=""           [0,99) "# Package manifest."
+table     name="build"      [99,144) "[build]"
+table     name="dependencies" [144,243) "[dependencies]"
+array     name="bin"        [243,267) "[[bin]]"
+array     name="bin"        [267,292) "[[bin]]"
+table     name="profile.release" [292,339) "[profile.\"release\"]   # quoted part"
