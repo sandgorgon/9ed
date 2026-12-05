@@ -35,7 +35,7 @@ func runtimeDir() string {
 // enumerate without dialing every socket. Returns a cleanup func that
 // removes both and stops the server; the caller is responsible for
 // calling it before exit.
-func serveBuffer(view *bufferView, path string, writes chan<- p9WriteMsg, gotos chan<- p9GotoMsg) (stop func(), err error) {
+func serveBuffer(view *bufferView, loc location, writes chan<- p9WriteMsg, gotos chan<- p9GotoMsg) (stop func(), err error) {
 	dir := runtimeDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("runtime dir: %w", err)
@@ -55,7 +55,7 @@ func serveBuffer(view *bufferView, path string, writes chan<- p9WriteMsg, gotos 
 		l.Close()
 		return nil, fmt.Errorf("chmod socket: %w", err)
 	}
-	if err := os.WriteFile(discoveryPath, []byte(discoveryContent(path)), 0o600); err != nil {
+	if err := os.WriteFile(discoveryPath, []byte(discoveryContent(loc)), 0o600); err != nil {
 		l.Close()
 		return nil, fmt.Errorf("write discovery file: %w", err)
 	}
@@ -71,39 +71,24 @@ func serveBuffer(view *bufferView, path string, writes chan<- p9WriteMsg, gotos 
 }
 
 // updateDiscovery rewrites this buffer's discovery file (see
-// serveBuffer) with path — called when following a cross-file link
+// serveBuffer) for loc — called when following a cross-file link
 // replaces the open file, so another instance's buffer picker lists
 // what's actually open. Best-effort: a failure leaves the old path
 // advertised, which is stale, not broken.
-func updateDiscovery(path string) {
-	_ = os.WriteFile(filepath.Join(runtimeDir(), strconv.Itoa(os.Getpid())), []byte(discoveryContent(path)), 0o600)
+func updateDiscovery(loc location) {
+	_ = os.WriteFile(filepath.Join(runtimeDir(), strconv.Itoa(os.Getpid())), []byte(discoveryContent(loc)), 0o600)
 }
 
-// discoveryContent is a discovery file's whole content: the path on
-// line 1 (see advertisedPath) and, only under 9sh, the namespace
-// socket on line 2 — the identity that says which namespace the path
-// is to be read in. Outside 9sh the file is the single path line it
-// has always been.
-func discoveryContent(path string) string {
-	out := advertisedPath(path) + "\n"
-	if ns := os.Getenv(nsSockEnv); ns != "" {
-		out += ns + "\n"
+// discoveryContent is a discovery file's whole content: the file's
+// absolute path on line 1 and, only for a file in 9sh's namespace, the
+// namespace's socket on line 2 — the identity that says which namespace
+// the path is to be read in (/p is a bind another session may resolve
+// differently). An OS file has no second line: it's the same file to
+// every instance on the machine, whatever session it runs in.
+func discoveryContent(loc location) string {
+	out := loc.path + "\n"
+	if loc.ns {
+		out += os.Getenv(nsSockEnv) + "\n"
 	}
 	return out
-}
-
-// advertisedPath is what a discovery file says this buffer has open:
-// the absolute OS path when there's no 9sh namespace in play, so
-// another instance (a different cwd) can tell whether it's the same
-// file — see findOpenBuffer. Under 9sh a relative path is rooted at
-// /local, not the OS cwd (see nsopen.go), so it's left as given rather
-// than resolved against a cwd that doesn't apply.
-func advertisedPath(path string) string {
-	if os.Getenv(nsSockEnv) != "" {
-		return path
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
-	}
-	return path
 }

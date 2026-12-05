@@ -178,7 +178,7 @@ func TestSaveDoneMsgClearsCursorPos(t *testing.T) {
 	m := newNavTestModel(2)
 	m.cursorPos = map[int]int{0: 3, 1: 7}
 
-	mm, _ := m.Update(saveDoneMsg{src: []byte("x"), cards: []deck.Card{{Kind: "func"}}})
+	mm, _ := m.Update(saveDoneMsg{src: m.reassemble(), notes: m.notesFile.Marshal(), cards: []deck.Card{{Kind: "func"}}})
 	m = mm.(*model)
 	if m.cursorPos != nil {
 		t.Errorf("cursorPos = %v, want nil after a successful save (indices realign on resegment)", m.cursorPos)

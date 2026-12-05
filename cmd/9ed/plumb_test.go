@@ -54,23 +54,3 @@ func TestParseGotoRequest(t *testing.T) {
 		}
 	})
 }
-
-func TestSamePath(t *testing.T) {
-	t.Run("identical strings match", func(t *testing.T) {
-		if !samePath("foo.go", "foo.go") {
-			t.Error("samePath(\"foo.go\", \"foo.go\") = false, want true")
-		}
-	})
-
-	t.Run("an equivalent relative spelling matches", func(t *testing.T) {
-		if !samePath("foo.go", "./foo.go") {
-			t.Error("samePath(\"foo.go\", \"./foo.go\") = false, want true")
-		}
-	})
-
-	t.Run("different files don't match", func(t *testing.T) {
-		if samePath("foo.go", "bar.go") {
-			t.Error("samePath(\"foo.go\", \"bar.go\") = true, want false")
-		}
-	})
-}

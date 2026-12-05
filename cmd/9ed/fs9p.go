@@ -56,6 +56,7 @@ type bufferFS struct {
 // tui.Msg a listening Cmd turns it into for Update to apply (see
 // main.go's waitForP9Goto/Update) and the channel element type.
 type p9GotoMsg struct {
+	gen    int // the buffer's fileGen when the request was checked (see p9WriteMsg)
 	line   int
 	result chan<- error
 }
@@ -68,7 +69,12 @@ type p9GotoMsg struct {
 // and always read by the same Cmd goroutine that just sent the
 // request, immediately after sending it, so an unbuffered chan error
 // never risks blocking Update.
+//
+// gen is the buffer's fileGen when the body file was opened: a write
+// that lands after the buffer has switched files (a link followed,
+// Ctrl+O) is refused rather than applied to the wrong file's card.
 type p9WriteMsg struct {
+	gen     int
 	cardIdx int
 	content []byte
 	result  chan<- error
@@ -302,6 +308,7 @@ type cardBodyFile struct {
 	data      []byte // read snapshot, taken at Open(OREAD)/Open(ORDWR)
 	writeBuf  []byte // accumulated at Open(OWRITE)/Open(ORDWR), committed at Close
 	writeMode bool
+	gen       int // the buffer's fileGen at Open — see p9WriteMsg
 }
 
 func (f *cardBodyFile) Qid() p9.Qid {
@@ -331,6 +338,7 @@ func (f *cardBodyFile) Open(ctx context.Context, mode p9.Mode) error {
 		if mode&3 == p9.ORDWR {
 			f.data = f.content()
 		}
+		f.gen = f.fs.view.snapshot().gen
 		f.writeMode = true
 		f.writeBuf = nil
 	default:
@@ -382,7 +390,7 @@ func (f *cardBodyFile) Close() error {
 		return nil
 	}
 	result := make(chan error)
-	f.fs.writes <- p9WriteMsg{cardIdx: f.cardIdx, content: f.writeBuf, result: result}
+	f.fs.writes <- p9WriteMsg{gen: f.gen, cardIdx: f.cardIdx, content: f.writeBuf, result: result}
 	return <-result
 }
 
@@ -469,14 +477,12 @@ func (f *gotoFile) Close() error {
 	if err != nil {
 		return err
 	}
-	if target != "" {
-		open := f.fs.view.snapshot().path
-		if !samePath(target, open) {
-			return fmt.Errorf("fs9p: goto: %q is not the open file (%q) — 9ed is single-buffer, can't switch files", target, open)
-		}
+	s := f.fs.view.snapshot()
+	if target != "" && resolveArg(target) != s.loc {
+		return fmt.Errorf("fs9p: goto: %q is not the open file (%q) — 9ed is single-buffer, can't switch files", target, s.path)
 	}
 	result := make(chan error)
-	f.fs.gotos <- p9GotoMsg{line: line, result: result}
+	f.fs.gotos <- p9GotoMsg{gen: s.gen, line: line, result: result}
 	return <-result
 }
 

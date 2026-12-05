@@ -31,10 +31,27 @@ func TestLinkNamesFile(t *testing.T) {
 		{"~/golang.go", false},
 		{"/golang.go", false},
 	}
+	file := resolveArg("proj/deck/golang.go")
 	for _, tt := range tests {
-		if got := linkNamesFile(tt.link, "proj/deck/golang.go"); got != tt.want {
+		if got := linkNamesFile(tt.link, file); got != tt.want {
 			t.Errorf("linkNamesFile(%q) = %v, want %v", tt.link, got, tt.want)
 		}
+	}
+
+	if home, err := os.UserHomeDir(); err == nil {
+		if !linkNamesFile("~/notes/x.md", location{path: filepath.Join(home, "notes", "x.md")}) {
+			t.Error("~/notes/x.md doesn't name the file it expands to")
+		}
+	}
+	// In the namespace: relative links match the same way, and an OS
+	// file with the same path is a different file.
+	nsFile := location{ns: true, path: "/p/deck/golang.go"}
+	if !linkNamesFile("deck/golang.go", nsFile) || !linkNamesFile("golang.go", nsFile) {
+		t.Error("relative links don't name a namespace file")
+	}
+	t.Setenv(nsSockEnv, "")
+	if linkNamesFile("/p/deck/golang.go", nsFile) {
+		t.Error("an OS path matched a namespace file with the same spelling")
 	}
 }
 
@@ -46,7 +63,7 @@ func newLinkTestModel() *model {
 		"func Walrus() {}\n\n" +
 		"func Beta() {}\n")
 	cards := deck.GoSegmenter{}.Segment(src) // 0: preamble, 1: Walrus, 2: Beta
-	return &model{path: "f.go", src: src, cards: cards, view: &bufferView{}, cursor: 1}
+	return &model{loc: resolveArg("f.go"), path: "f.go", src: src, cards: cards, view: &bufferView{}, cursor: 1}
 }
 
 func TestLinkPicker(t *testing.T) {
@@ -59,6 +76,7 @@ func TestLinkPicker(t *testing.T) {
 	t.Chdir(dir)
 	m := newLinkTestModel()
 	m.path = filepath.Join(dir, "f.go")
+	m.loc = resolveArg(m.path)
 	m.Update(startLinkPickerMsg{})
 	if !m.pickingLinks || len(m.linkList) != 6 {
 		t.Fatalf("pickingLinks=%v links=%d, want true and 6: %+v", m.pickingLinks, len(m.linkList), m.linkList)
@@ -289,6 +307,16 @@ func TestCrossFileLink(t *testing.T) {
 // real 9P server on <runtimeDir>/<pid>.sock plus its discovery file.
 // Returns the channel its /goto lines arrive on. pid is fake — nothing
 // checks liveness beyond dialing the socket.
+// peerViews is each startPeer peer's buffer, by pid, for peerSwitchTo.
+var peerViews = map[int]*bufferView{}
+
+// peerSwitchTo makes peer pid's buffer have path open instead, as
+// following a link there would — without updating its discovery file.
+func peerSwitchTo(t *testing.T, pid int, path string) {
+	t.Helper()
+	peerViews[pid].publishFile(resolveArg(path), 1, path, nil, nil, nil)
+}
+
 func startPeer(t *testing.T, pid int, path, ns string) <-chan int {
 	t.Helper()
 	// A Unix socket path is capped near 108 bytes, which t.TempDir()
@@ -308,7 +336,11 @@ func startPeer(t *testing.T, pid int, path, ns string) <-chan int {
 		t.Fatal(err)
 	}
 	gotos := make(chan p9GotoMsg)
-	srv := &server.Server{FS: &bufferFS{view: &bufferView{}, gotos: gotos}}
+	view := &bufferView{}
+	view.publishFile(resolveArg(path), 0, path, nil, nil, nil)
+	peerViews[pid] = view
+	t.Cleanup(func() { delete(peerViews, pid) })
+	srv := &server.Server{FS: &bufferFS{view: view, gotos: gotos}}
 	go srv.Serve(l)
 	t.Cleanup(func() { l.Close() })
 	// Not writeDiscovery: that also drops a placeholder .sock file,
@@ -402,7 +434,7 @@ func TestHandoffToOpenInstance(t *testing.T) {
 		dir := writeTree(t, files)
 		m := openTestModel(t, dir, "main.go")
 		writeDiscovery(t, runtimeDir(), 424244, "lib.go")
-		if pid, ok := findOpenBuffer(filepath.Join(dir, "lib.go")); ok {
+		if pid, ok := findOpenBuffer(resolveArg(filepath.Join(dir, "lib.go"))); ok {
 			t.Errorf("findOpenBuffer matched pid %d on a relative path", pid)
 		}
 		_ = m
@@ -428,17 +460,54 @@ func TestLocateLinkFileSkipsDirectories(t *testing.T) {
 	}
 	t.Chdir(cwd)
 	startTestNamespace(t, parent)
-	m := &model{path: "pkg/main.go"}
+	m := &model{loc: resolveArg("pkg/main.go")}
 
-	if p, _, err := m.locateLinkFile("util.go"); err != nil || p != "pkg/util.go" {
-		t.Errorf("util.go = (%q, %v), want pkg/util.go", p, err)
+	if l, err := m.locateLinkFile("util.go"); err != nil || l != (location{path: filepath.Join(cwd, "pkg/util.go")}) {
+		t.Errorf("util.go = (%v, %v), want pkg/util.go on the OS", l, err)
 	}
-	if p, _, err := m.locateLinkFile("top.md"); err != nil || p != "top.md" {
-		t.Errorf("top.md = (%q, %v), want top.md (found by climbing to /local)", p, err)
+	if l, err := m.locateLinkFile("top.md"); err != nil || l.path != filepath.Join(cwd, "top.md") {
+		t.Errorf("top.md = (%v, %v), want top.md, found by climbing", l, err)
 	}
 	// "util" names a directory one level up; it must not open as a file.
-	if p, data, err := m.locateLinkFile("util"); err == nil {
-		t.Errorf("util = (%q, %d bytes), want not-found: it's a directory", p, len(data))
+	if l, err := m.locateLinkFile("util"); err == nil {
+		t.Errorf("util = %v, want not-found: it's a directory", l)
+	}
+}
+
+// TestLocateLinkFileInNamespace: in a file opened from the namespace, a
+// relative link resolves in the namespace, and the ancestor walk stops
+// at the top-level entry.
+func TestLocateLinkFileInNamespace(t *testing.T) {
+	parent := writeTree(t, map[string]string{
+		"local/docs/a.md": "# a\n",
+		"local/b.md":      "# b\n",
+		"c.md":            "# c\n", // at the namespace root: above /local
+	})
+	startTestNamespace(t, parent)
+	m := &model{loc: location{ns: true, path: "/local/docs/a.md"}}
+
+	if l, err := m.locateLinkFile("b.md"); err != nil || l != (location{ns: true, path: "/local/b.md"}) {
+		t.Errorf("b.md = (%v, %v), want /local/b.md in the namespace", l, err)
+	}
+	if l, err := m.locateLinkFile("c.md"); err == nil {
+		t.Errorf("c.md = %v, want not found: the walk stops at /local", l)
+	}
+}
+
+// TestLocateLinkFileReportsRealErrors: a candidate that exists but
+// can't be checked is reported, not passed off as "not found".
+func TestLocateLinkFileReportsRealErrors(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := writeTree(t, map[string]string{"main.go": "package p\n", "locked/x.go": "package x\n"})
+	if err := os.Chmod(filepath.Join(dir, "locked"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(dir, "locked"), 0o755) })
+	m := &model{loc: location{path: filepath.Join(dir, "main.go")}}
+	if _, err := m.locateLinkFile("locked/x.go"); err == nil || strings.Contains(err.Error(), "not found") {
+		t.Errorf("err = %v, want the permission error", err)
 	}
 }
 
@@ -462,15 +531,13 @@ func writePeerFile(t *testing.T, pid int, content string) {
 }
 
 func TestDiscoveryNamespaceIdentity(t *testing.T) {
-	t.Run("a discovery file carries the namespace only under 9sh", func(t *testing.T) {
-		t.Setenv(nsSockEnv, "")
-		abs, _ := filepath.Abs("x.go")
-		if got, want := discoveryContent("x.go"), abs+"\n"; got != want {
-			t.Errorf("outside 9sh: %q, want the unchanged single absolute-path line %q", got, want)
-		}
+	t.Run("a discovery file carries the namespace only for a namespace file", func(t *testing.T) {
 		t.Setenv(nsSockEnv, "/tmp/9sh-1.sock")
-		if got, want := discoveryContent("x.go"), "x.go\n/tmp/9sh-1.sock\n"; got != want {
-			t.Errorf("under 9sh: %q, want path as given plus the socket %q", got, want)
+		if got, want := discoveryContent(location{path: "/w/x.go"}), "/w/x.go\n"; got != want {
+			t.Errorf("OS file: %q, want the single path line %q", got, want)
+		}
+		if got, want := discoveryContent(location{ns: true, path: "/p/x.go"}), "/p/x.go\n/tmp/9sh-1.sock\n"; got != want {
+			t.Errorf("namespace file: %q, want the path plus the socket %q", got, want)
 		}
 	})
 
@@ -491,22 +558,23 @@ func TestDiscoveryNamespaceIdentity(t *testing.T) {
 	})
 
 	const mine = "/tmp/9sh-mine.sock"
+	osFile := location{path: "/w/x.go"}
+	nsFile := location{ns: true, path: "/p/x.go"}
 	tests := []struct {
 		name     string
 		ourNS    string
 		peerFile string
-		target   string
+		target   location
 		want     bool
 	}{
-		{"outside 9sh, same absolute path", "", "/w/x.go\n", "/w/x.go", true},
-		{"outside 9sh, relative target never matches", "", "x.go\n", "x.go", false},
-		{"outside 9sh, relative peer never matches", "", "x.go\n", "/w/x.go", false},
-		{"under 9sh, same namespace and path", mine, "/p/x.go\n" + mine + "\n", "/p/x.go", true},
-		{"under 9sh, a different namespace", mine, "/p/x.go\n/tmp/9sh-other.sock\n", "/p/x.go", false},
-		{"under 9sh, a peer with no namespace (old or non-9sh)", mine, "/p/x.go\n", "/p/x.go", false},
-		{"outside 9sh, a peer that advertises a namespace", "", "/p/x.go\n" + mine + "\n", "/p/x.go", false},
-		{"under 9sh, relative paths compare cleaned, in-namespace", mine, "./sub/x.go\n" + mine + "\n", "sub/x.go", true},
-		{"under 9sh, different relative file", mine, "sub/y.go\n" + mine + "\n", "sub/x.go", false},
+		{"OS file, same path", "", "/w/x.go\n", osFile, true},
+		{"OS file, relative peer path never matches", "", "x.go\n", location{path: "x.go"}, false},
+		{"OS file, matched across 9sh sessions", mine, "/w/x.go\n", osFile, true},
+		{"OS file vs a peer's namespace file of the same spelling", "", "/w/x.go\n" + mine + "\n", osFile, false},
+		{"namespace file, same namespace and path", mine, "/p/x.go\n" + mine + "\n", nsFile, true},
+		{"namespace file, a different namespace", mine, "/p/x.go\n/tmp/9sh-other.sock\n", nsFile, false},
+		{"namespace file, a peer's OS file of the same spelling", mine, "/p/x.go\n", nsFile, false},
+		{"namespace file with no namespace of our own", "", "/p/x.go\n" + mine + "\n", nsFile, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -515,14 +583,16 @@ func TestDiscoveryNamespaceIdentity(t *testing.T) {
 			writePeerFile(t, 777, tt.peerFile)
 			pid, ok := findOpenBuffer(tt.target)
 			if ok != tt.want || (ok && pid != 777) {
-				t.Errorf("findOpenBuffer(%q) = (%d, %v), want match=%v", tt.target, pid, ok, tt.want)
+				t.Errorf("findOpenBuffer(%+v) = (%d, %v), want match=%v", tt.target, pid, ok, tt.want)
 			}
 		})
 	}
 }
 
-// TestHandoffUnderNamespace drives the whole link follow against a real
-// namespace server, with relative paths as 9sh actually produces them.
+// TestHandoffUnderNS drives the whole link follow under a real
+// namespace server, from a file opened by its namespace path: the link
+// resolves in the namespace, and only an instance in the same namespace
+// gets the hand-off.
 func TestHandoffUnderNS(t *testing.T) {
 	parent := t.TempDir()
 	cwd := filepath.Join(parent, "local")
@@ -531,17 +601,20 @@ func TestHandoffUnderNS(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(cwd, "main.go"), []byte("package main\n\n// see lib.go:4\nfunc Main() {}\n"), 0o644)
 	os.WriteFile(filepath.Join(cwd, "lib.go"), []byte("package main\n\nfunc A() {}\n\nfunc B() {}\n"), 0o644)
-	t.Chdir(cwd)
 	startTestNamespace(t, parent)
 	ns := os.Getenv(nsSockEnv)
 
 	newModelNS := func() *model {
-		src, err := readFileNS("main.go")
+		loc := resolveArg("/local/main.go")
+		if !loc.ns {
+			t.Fatalf("/local/main.go resolved to %+v, want a namespace file", loc)
+		}
+		src, err := loc.fsys().ReadFile(loc.path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		seg := segmenterFor("main.go")
-		m := newModel("main.go", src, seg, seg.Segment(src), nil, nil)
+		seg := segmenterFor(loc.path)
+		m := newModel(loc.String(), src, seg, seg.Segment(src), nil, nil)
 		m.cursor = 1
 		m.Update(startLinkPickerMsg{})
 		if len(m.linkList) != 1 || m.linkList[0].action != linkToFile {
@@ -550,9 +623,9 @@ func TestHandoffUnderNS(t *testing.T) {
 		return m
 	}
 
-	t.Run("same namespace: handed off, relative path and all", func(t *testing.T) {
+	t.Run("same namespace: handed off", func(t *testing.T) {
 		m := newModelNS()
-		got := startPeer(t, 424250, "lib.go", ns)
+		got := startPeer(t, 424250, "/local/lib.go", ns)
 		cmd := m.followLink()
 		if cmd == nil {
 			t.Fatalf("no hand-off Cmd, status %q", m.linkStatus)
@@ -563,14 +636,14 @@ func TestHandoffUnderNS(t *testing.T) {
 		if line := <-got; line != 4 {
 			t.Errorf("peer got line %d, want 4", line)
 		}
-		if m.path != "main.go" {
+		if m.path != "/local/main.go" {
 			t.Errorf("path = %q, want unchanged", m.path)
 		}
 	})
 
 	t.Run("another session's namespace: not handed off, opened here", func(t *testing.T) {
 		m := newModelNS()
-		got := startPeer(t, 424251, "lib.go", "/tmp/9sh-someone-else.sock")
+		got := startPeer(t, 424251, "/local/lib.go", "/tmp/9sh-someone-else.sock")
 		if cmd := m.followLink(); cmd != nil {
 			t.Fatalf("got a hand-off Cmd to a peer in another namespace")
 		}
@@ -579,10 +652,71 @@ func TestHandoffUnderNS(t *testing.T) {
 			t.Errorf("the other session's instance was plumbed (line %d)", line)
 		default:
 		}
-		if m.path != "lib.go" || len(m.backStack) != 1 {
-			t.Errorf("path=%q stack=%d, want lib.go opened in place", m.path, len(m.backStack))
+		if m.loc != (location{ns: true, path: "/local/lib.go"}) || len(m.backStack) != 1 {
+			t.Errorf("loc=%+v stack=%d, want /local/lib.go opened in place", m.loc, len(m.backStack))
 		}
 	})
+}
+
+// TestHandoffSendsPath: the hand-off names the file, so a peer that has
+// since switched files refuses the jump instead of jumping in the
+// wrong one, and the link is opened here instead.
+func TestHandoffSendsPath(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"main.go": "package main\n\n// see lib.go:4\nfunc Main() {}\n",
+		"lib.go":  "package main\n\nfunc A() {}\n\nfunc B() {}\n",
+	})
+	m := openTestModel(t, dir, "main.go")
+	// The discovery file still says lib.go, but the peer has moved on.
+	got := startPeer(t, 424260, filepath.Join(dir, "lib.go"), "")
+	m.Update(startLinkPickerMsg{})
+	cmd := m.followLink()
+	if cmd == nil {
+		t.Fatalf("no hand-off Cmd, status %q", m.linkStatus)
+	}
+	// Repoint the peer's buffer at another file before the request lands.
+	peerSwitchTo(t, 424260, filepath.Join(dir, "other.go"))
+	msg := cmd().(linkHandoffMsg)
+	if msg.err == nil {
+		t.Fatal("a peer with another file open accepted the jump")
+	}
+	select {
+	case line := <-got:
+		t.Errorf("the peer jumped to line %d in the wrong file", line)
+	default:
+	}
+	m.finishHandoff(msg)
+	if m.loc.path != filepath.Join(dir, "lib.go") {
+		t.Errorf("loc = %+v, want lib.go opened here after the refusal", m.loc)
+	}
+}
+
+// TestHandoffReplyAfterMovingOn: a hand-off that fails after the user
+// has left the picker doesn't open the file out from under them, and a
+// second Enter while one is pending sends nothing.
+func TestHandoffReplyAfterMovingOn(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"main.go": "package main\n\n// see lib.go:4\nfunc Main() {}\n",
+		"lib.go":  "package main\n\nfunc A() {}\n\nfunc B() {}\n",
+	})
+	m := openTestModel(t, dir, "main.go")
+	writeDiscovery(t, runtimeDir(), 424270, filepath.Join(dir, "lib.go")) // no socket: the hand-off fails
+	m.Update(startLinkPickerMsg{})
+	cmd := m.followLink()
+	if cmd == nil {
+		t.Fatalf("no hand-off Cmd, status %q", m.linkStatus)
+	}
+	if again := m.followLink(); again != nil {
+		t.Error("a second Enter sent a second hand-off")
+	}
+	m.Update(linkPickerBackMsg{}) // the user leaves the picker
+	m.finishHandoff(cmd().(linkHandoffMsg))
+	if m.loc.path != filepath.Join(dir, "main.go") || m.notice == "" {
+		t.Errorf("loc=%+v notice=%q, want main.go kept and a notice", m.loc, m.notice)
+	}
+	if m.handoffPending {
+		t.Error("still pending after the reply")
+	}
 }
 
 // TestHelpLinkFormsAreRecognized keeps the help screen's LINK FORMS

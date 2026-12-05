@@ -28,7 +28,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,7 +58,7 @@ type backLinkMsg struct{}
 // fileFrame is one back-stack entry: where a cross-file link was
 // followed from.
 type fileFrame struct {
-	path   string
+	loc    location
 	cursor int // card index
 }
 
@@ -80,31 +82,29 @@ type linkEntry struct {
 	note   string // for linkNoAction: why it can't be followed
 }
 
-// linkNamesFile reports whether a link's path names the open file. A
-// path comment is as often written relative to the repository root
+// linkNamesFile reports whether a link's path names file. A path
+// comment is as often written relative to the repository root
 // ("deck/golang.go:27") as to the file's own directory, and 9ed has no
-// idea where the root is — so a relative path matches if it's the
-// file's own directory-relative path, or a trailing run of whole path
-// components of the file's absolute path.
-func linkNamesFile(linkPath, filePath string) bool {
-	fileAbs, err := filepath.Abs(filePath)
-	if err != nil {
-		return false
+// idea where the root is — so a relative path matches if it names file
+// from file's own directory, or is a trailing run of whole path
+// components of file's path (on the same backend). An absolute or
+// "~/…" path matches only the same location.
+func linkNamesFile(linkPath string, file location) bool {
+	if strings.HasPrefix(linkPath, "~/") {
+		home, err := os.UserHomeDir()
+		return err == nil && (location{path: filepath.Join(home, linkPath[2:])}) == file
 	}
-	if strings.HasPrefix(linkPath, "/") {
-		return filepath.Clean(linkPath) == fileAbs
+	if filepath.IsAbs(linkPath) {
+		return resolveAbs(linkPath) == file
 	}
-	if strings.HasPrefix(linkPath, "~") {
-		return false
-	}
-	rel := filepath.Clean(linkPath)
-	if filepath.Join(filepath.Dir(fileAbs), rel) == fileAbs {
+	if resolveFrom(file, linkPath) == file {
 		return true
 	}
+	rel := filepath.Clean(linkPath)
 	if rel == ".." || strings.HasPrefix(rel, "../") {
 		return false
 	}
-	return strings.HasSuffix(fileAbs, string(filepath.Separator)+rel)
+	return strings.HasSuffix(file.path, string(filepath.Separator)+rel)
 }
 
 // resolveLink decides what following l does in the open file.
@@ -113,7 +113,7 @@ func (m *model) resolveLink(l deck.Link) linkEntry {
 	switch {
 	case l.URL != "":
 		e.note = "external URL — not opened from 9ed"
-	case l.Path != "" && !linkNamesFile(l.Path, m.path):
+	case l.Path != "" && !linkNamesFile(l.Path, m.loc):
 		e.action = linkToFile
 	case l.Line > 0:
 		e.action, e.line = linkToLine, l.Line
@@ -155,8 +155,8 @@ func (m *model) currentCardLinks() []linkEntry {
 		// looks like file:line), so it counts as a link only if the
 		// file is really there. Explicit forms are always listed, so a
 		// broken one still shows up as broken.
-		if isBareLink(l) && !linkNamesFile(l.Path, m.path) {
-			if _, _, err := m.locateLinkFile(l.Path); err != nil {
+		if isBareLink(l) && !linkNamesFile(l.Path, m.loc) {
+			if _, err := m.locateLinkFile(l.Path); err != nil {
 				continue
 			}
 		}
@@ -209,6 +209,9 @@ func (m *model) followLink() tui.Cmd {
 	if m.linkCursor < 0 || m.linkCursor >= len(m.linkList) {
 		return nil
 	}
+	if m.handoffPending {
+		return nil // a second Enter while the first hand-off is answered
+	}
 	e := m.linkList[m.linkCursor]
 	switch e.action {
 	case linkToCard:
@@ -226,102 +229,95 @@ func (m *model) followLink() tui.Cmd {
 	return nil
 }
 
-// locateLinkFile finds the file a cross-file link's path names and
-// reads it. An absolute path (or "~/…") is taken as written. A relative
-// one is tried against the open file's directory and then each of its
-// ancestors, nearest first — comments in a repository usually spell
-// paths from the repo root, and 9ed doesn't know where that is.
+// locateLinkFile finds the file a cross-file link's path names,
+// without reading it (the picker asks this of every bare link in a
+// card, so it only checks that the file is there). An absolute path is
+// placed by resolveArg's rule (see paths.go), and "~/…" is under the
+// user's OS home directory. A relative one is tried against the open
+// file's directory and then each of its ancestors, nearest first, on
+// the open file's own backend — comments in a repository usually spell
+// paths from the repo root, and 9ed doesn't know where that is. In the
+// namespace the walk stops at the top-level entry (/local, /p, ...).
 //
-// Under 9sh's namespace, the ancestor walk stays on the path as given
-// (see nsopen.go: resolution never consults the OS cwd); otherwise it
-// starts from the open file's absolute path so it can climb past the
-// directory 9ed was launched in.
-func (m *model) locateLinkFile(link string) (path string, src []byte, err error) {
-	var cands []string
+// A directory is never the link's file. A candidate that doesn't exist
+// moves on to the next; any other failure (permission denied, the
+// namespace unreachable) is reported if no candidate works out, rather
+// than passed off as "not found".
+func (m *model) locateLinkFile(link string) (location, error) {
+	var cands []location
 	switch {
 	case filepath.IsAbs(link):
-		cands = []string{filepath.Clean(link)}
+		cands = []location{resolveAbs(link)}
 	case strings.HasPrefix(link, "~/"):
-		home, herr := os.UserHomeDir()
-		if herr != nil {
-			return "", nil, herr
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return location{}, err
 		}
-		cands = []string{filepath.Join(home, link[2:])}
+		cands = []location{{path: filepath.Join(home, link[2:])}}
 	default:
-		base := m.path
-		if os.Getenv(nsSockEnv) == "" {
-			if abs, aerr := filepath.Abs(m.path); aerr == nil {
-				base = abs
-			}
-		}
-		for dir := filepath.Dir(base); ; {
-			cands = append(cands, filepath.Join(dir, link))
-			parent := filepath.Dir(dir)
-			if parent == dir {
+		for dir := m.loc.dir(); ; dir = dir.dir() {
+			cands = append(cands, dir.join(link))
+			if dir.isTop() {
 				break
 			}
-			dir = parent
 		}
 	}
+	var firstErr error
 	for _, c := range cands {
-		if data, rerr := readFileNS(c); rerr == nil {
-			return c, data, nil
+		info, err := c.fsys().Stat(c.path)
+		switch {
+		case err == nil && !info.isDir:
+			return c, nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist) && firstErr == nil:
+			firstErr = err
 		}
 	}
-	return "", nil, fmt.Errorf("%s: not found", link)
+	if firstErr != nil {
+		return location{}, firstErr
+	}
+	return location{}, fmt.Errorf("%s: not found", link)
 }
 
-// findOpenBuffer reports another running 9ed that has path open.
-//
-// What "the same path" means depends on where the two instances live:
-//
-//   - Outside 9sh, a path is an OS path. Only absolute paths are
-//     compared (a relative one means something different in every
-//     process's cwd, so a match would be a coincidence).
-//   - Under 9sh, a path is a *namespace* path, and means the same
-//     file only to instances attached to the same namespace — /p is a
-//     bind that another session may resolve differently. So the peer
-//     must have advertised the same $_9SH_UNIX_SOCK as ours (a peer
-//     with none — an older 9ed, or one run outside 9sh — never
-//     matches). Within one namespace, relative paths are rooted at the
-//     same /local for everyone (see nsopen.go: never the OS cwd), so
-//     they compare by their cleaned spelling.
-func findOpenBuffer(path string) (pid int, ok bool) {
-	ns := os.Getenv(nsSockEnv)
-	if ns == "" && !filepath.IsAbs(path) {
-		return 0, false
+// findOpenBuffer reports another running 9ed that has the file at loc
+// open, by what its discovery file advertises (see discoveryContent):
+// the same absolute path, and for a namespace file the same namespace
+// — /p is a bind that another 9sh session may resolve differently. An
+// OS file matches across sessions: it's the same file for everyone.
+func findOpenBuffer(loc location) (pid int, ok bool) {
+	ns := ""
+	if loc.ns {
+		if ns = os.Getenv(nsSockEnv); ns == "" {
+			return 0, false
+		}
 	}
 	for _, b := range discoverBuffers(os.Getpid()) {
-		if b.ns != ns {
-			continue
-		}
-		if ns != "" {
-			if filepath.Clean(b.path) == filepath.Clean(path) {
-				return b.pid, true
-			}
-		} else if filepath.IsAbs(b.path) && samePath(b.path, path) {
+		if b.ns == ns && filepath.IsAbs(b.path) && filepath.Clean(b.path) == loc.path {
 			return b.pid, true
 		}
 	}
 	return 0, false
 }
 
-// linkHandoffMsg is linkHandoffCmd's result.
+// linkHandoffMsg is linkHandoffCmd's result. seq and gen say which
+// hand-off this answers, and for which open file (see finishHandoff).
 type linkHandoffMsg struct {
+	seq  int
+	gen  int
 	link deck.Link
 	pid  int
 	line int
 	err  error
 }
 
-// linkHandoffCmd plumbs line into pid's /goto (the same dial the buffer
-// picker uses) from its own goroutine, so a wedged peer can't hang
-// Update. The link rides along so a failure can fall back to opening
-// it here.
-func linkHandoffCmd(l deck.Link, pid, line int) tui.Cmd {
+// linkHandoffCmd sends "path:line" to pid's /goto from its own
+// goroutine, so a wedged peer can't hang Update. The path makes the
+// peer refuse the jump if it has since switched to another file,
+// rather than jump in the wrong one. The link rides along so a failure
+// can fall back to opening it here.
+func linkHandoffCmd(seq, gen int, l deck.Link, pid int, target location, line int) tui.Cmd {
 	return func() tui.Msg {
-		r, _ := plumbBufferCmd(pid, line)().(bufferPlumbedMsg)
-		return linkHandoffMsg{link: l, pid: pid, line: line, err: r.err}
+		err := writeGoto(pid, fmt.Sprintf("%s:%d", target.path, line))
+		return linkHandoffMsg{seq: seq, gen: gen, link: l, pid: pid, line: line, err: err}
 	}
 }
 
@@ -332,12 +328,17 @@ func linkHandoffCmd(l deck.Link, pid, line int) tui.Cmd {
 // anything is replaced, so a refused jump leaves the current file
 // exactly as it was.
 func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
-	path, src, err := m.locateLinkFile(l.Path)
+	loc, err := m.locateLinkFile(l.Path)
 	if err != nil {
 		m.linkStatus = err.Error()
 		return nil
 	}
-	seg := segmenterFor(path)
+	src, err := loc.fsys().ReadFile(loc.path)
+	if err != nil {
+		m.linkStatus = err.Error()
+		return nil
+	}
+	seg := segmenterFor(loc.path)
 	cards := seg.Segment(src)
 	card := 0
 	if l.Anchor != "" {
@@ -350,13 +351,15 @@ func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
 	}
 
 	if allowHandoff {
-		if pid, ok := findOpenBuffer(path); ok {
+		if pid, ok := findOpenBuffer(loc); ok {
 			line := l.Line
 			if line == 0 {
 				line = cardFirstLine(src, cards[card].Span[0])
 			}
+			m.handoffSeq++
+			m.handoffPending = true
 			m.linkStatus = fmt.Sprintf("handing off to pid %d…", pid)
-			return linkHandoffCmd(l, pid, max(line, 1))
+			return linkHandoffCmd(m.handoffSeq, m.fileGen, l, pid, loc, max(line, 1))
 		}
 	}
 
@@ -364,8 +367,8 @@ func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
 		m.linkStatus = "unsaved changes — ^s to save, then follow"
 		return nil
 	}
-	m.backStack = append(m.backStack, fileFrame{path: m.path, cursor: m.cursor})
-	m.openFile(path, src, seg, cards)
+	m.backStack = append(m.backStack, fileFrame{loc: m.loc, cursor: m.cursor})
+	m.openFile(loc, src, seg, cards)
 	m.pickingLinks = false
 	if l.Line > 0 {
 		m.goToLine(l.Line)
@@ -377,8 +380,23 @@ func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
 
 // finishHandoff applies linkHandoffMsg: on success the other instance
 // has moved and this one stays put; on failure the link is opened here
-// instead, and the notice says the peer couldn't be reached.
+// instead, and the notice says the peer couldn't be reached. A reply to
+// an older hand-off is ignored, and one that arrives after the user has
+// left the picker or the file only reports what happened: opening a
+// file then would pull the user somewhere they've moved on from.
 func (m *model) finishHandoff(v linkHandoffMsg) {
+	if v.seq != m.handoffSeq {
+		return
+	}
+	m.handoffPending = false
+	if v.gen != m.fileGen || !m.pickingLinks {
+		if v.err != nil {
+			m.notice = fmt.Sprintf("pid %d unreachable — link not followed", v.pid)
+		} else {
+			m.notice = fmt.Sprintf("opened in pid %d at line %d", v.pid, v.line)
+		}
+		return
+	}
 	if v.err == nil {
 		m.pickingLinks = false
 		m.linkStatus = ""
@@ -386,9 +404,9 @@ func (m *model) finishHandoff(v linkHandoffMsg) {
 		return
 	}
 	m.linkStatus = ""
-	was := m.path
+	was := m.loc
 	m.followFileLink(v.link, false)
-	if m.path != was {
+	if m.loc != was {
 		m.notice = fmt.Sprintf("pid %d unreachable — opened here", v.pid)
 	} else if m.linkStatus != "" {
 		m.linkStatus = fmt.Sprintf("pid %d unreachable; %s", v.pid, m.linkStatus)
@@ -410,23 +428,24 @@ func (m *model) goBack() {
 		return
 	}
 	f := m.backStack[len(m.backStack)-1]
-	src, err := readFileNS(f.path)
+	src, err := f.loc.fsys().ReadFile(f.loc.path)
 	if err != nil {
 		m.notice = "can't go back: " + err.Error()
 		return
 	}
 	m.backStack = m.backStack[:len(m.backStack)-1]
-	seg := segmenterFor(f.path)
+	seg := segmenterFor(f.loc.path)
 	cards := seg.Segment(src)
-	m.openFile(f.path, src, seg, cards)
+	m.openFile(f.loc, src, seg, cards)
 	m.cursor = min(f.cursor, max(len(cards)-1, 0))
 }
 
 // readNotes loads path's .9an sidecar, or an empty one — best-effort,
 // like run()'s own startup read: no sidecar, or any read failure, just
 // means no notes.
-func readNotes(path string) *notes.Sidecar {
-	if data, err := readFileNS(notes.SidecarPath(path)); err == nil {
+func readNotes(loc location) *notes.Sidecar {
+	side := loc.sidecar()
+	if data, err := side.fsys().ReadFile(side.path); err == nil {
 		return notes.Parse(data)
 	}
 	return notes.New()
@@ -440,10 +459,14 @@ func readNotes(path string) *notes.Sidecar {
 // and the theme. Soft wrap goes back to the new file type's default
 // (see softWrapDefault): a toggle made for prose shouldn't follow you
 // into code, or vice versa.
-func (m *model) openFile(path string, src []byte, seg deck.Segmenter, cards []deck.Card) {
+func (m *model) openFile(loc location, src []byte, seg deck.Segmenter, cards []deck.Card) {
 	m.cancelPendingNav()
-	m.path, m.src, m.seg, m.cards = path, src, seg, cards
+	m.loc, m.path, m.src, m.seg, m.cards = loc, loc.String(), src, seg, cards
+	m.fileGen++ // a save still running for the old file is now stale
+	m.saveQueued, m.forceSave = false, false
+	m.disk, m.diskConflict = statDisk(loc), false
 	m.cursor = 0
+	m.docTop, m.docCursor = 0, -1 // the document view starts at the first card
 	m.editing, m.noteEditing = false, false
 	m.searching, m.query, m.activeSearch = false, "", ""
 	m.edited, m.noteEdited, m.cursorPos = nil, nil, nil
@@ -451,12 +474,12 @@ func (m *model) openFile(path string, src []byte, seg deck.Segmenter, cards []de
 	m.jumpGen++
 	m.saveErr = ""
 	m.clearEditSelection()
-	m.notesFile = readNotes(path)
+	m.notesFile = readNotes(loc)
 	m.refs = deck.References(src, cards)
 	m.softWrap = softWrapDefault(seg)
-	m.view.publish(m.path, m.src, m.cards, m.edited)
+	m.publish()
 	if m.onPathChange != nil {
-		m.onPathChange(path)
+		m.onPathChange(loc)
 	}
 }
 

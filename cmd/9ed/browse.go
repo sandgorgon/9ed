@@ -1,22 +1,20 @@
-// Directory browsing (backlog item 2): "files are cards of a
-// directory" — one level up from the segmented-cards-of-a-file idea 9ed
-// already builds everything else on. Bare `9ed` or `9ed <directory>`
-// (see run()) opens this instead of erroring with "usage: 9ed <file>".
+// Directory browsing: "files are cards of a directory" — one level up
+// from the segmented-cards-of-a-file idea 9ed builds everything else
+// on. Bare `9ed` or `9ed <directory>` (see run()) opens this instead of
+// erroring with "usage: 9ed <file>".
 //
 // A small, separate tui.Model, not a mode folded into the main editor's
 // model — that struct is deeply wired to "there is exactly one open
 // file already" (path/src/cards/edited etc.), and directory state has
 // nothing to do with any of it. runBrowse runs its own tui.App first;
 // once a file is chosen (or the user quits without choosing), it
-// returns and run() proceeds exactly as it always has.
+// returns and run() proceeds from there.
 //
-// Deliberately descend-only: no parent/".." navigation. 9sh's default
-// namespace only exposes /local bound to the directory it was started
-// in (see nsopen.go's package comment) — there's no "above the initial
-// root" representable through it at all. Allowing "up" only in the
-// OS-fallback path (no namespace reachable) would make the feature
-// behave differently depending on invisible runtime context, so it's
-// left out in both.
+// The directory listed is a location (see paths.go), and so is every
+// entry in it: a directory reached through the namespace lists through
+// the namespace, an OS directory through the OS. Backspace goes up a
+// level — to the OS root, or in the namespace to a top-level entry like
+// /local or /p (the namespace root itself isn't a directory of files).
 
 package main
 
@@ -35,34 +33,19 @@ import (
 	"github.com/sandgorgon/tui/widget"
 )
 
-// dirEntry is listDir's uniform result, whether it came from 9sh's
-// namespace (nsListDir, see nsopen.go) or plain os.ReadDir.
+// dirEntry is one entry of a fileSystem's ReadDir (see fsys.go), the
+// same shape from 9sh's namespace or the OS.
 type dirEntry struct {
 	name  string
 	isDir bool
 }
 
-// listDir lists path's entries, preferring 9sh's namespace and falling
-// back to plain os.ReadDir — the same "best effort, correctness
-// preserved either way" shape readFileNS already uses for a single
-// file. Sorted directories first, then alphabetically within each
-// group — the conventional file-picker order.
-func listDir(path string) ([]dirEntry, error) {
-	var entries []dirEntry
-	if stats, ok := nsListDir(path); ok {
-		entries = make([]dirEntry, len(stats))
-		for i, st := range stats {
-			entries[i] = dirEntry{name: st.Name, isDir: st.Mode.IsDir()}
-		}
-	} else {
-		des, err := os.ReadDir(path)
-		if err != nil {
-			return nil, err
-		}
-		entries = make([]dirEntry, len(des))
-		for i, de := range des {
-			entries[i] = dirEntry{name: de.Name(), isDir: de.IsDir()}
-		}
+// listDir lists dir's entries, directories first, then alphabetically
+// within each group — the conventional file-picker order.
+func listDir(dir location) ([]dirEntry, error) {
+	entries, err := dir.fsys().ReadDir(dir.path)
+	if err != nil {
+		return nil, err
 	}
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].isDir != entries[j].isDir {
@@ -78,25 +61,23 @@ func listDir(path string) ([]dirEntry, error) {
 // Model's final state, so the model writes into this pointer itself
 // (same goroutine, right before requesting Quit) instead.
 type browseResult struct {
-	path   string
+	loc    location
 	chosen bool
 }
 
 // browseModel is the directory browser's own tui.Model.
 type browseModel struct {
-	root    string // fixed; never navigated above (see package comment)
-	cwd     string // root or a descendant — the directory currently listed
+	cwd     location // the directory currently listed
 	entries []dirEntry
 	cursor  int
-	err     string // last listDir error, if any
+	err     string // last listing error, or the message run() opened with
 	theme   style.Theme
 	result  *browseResult
 }
 
-func newBrowseModel(root string, result *browseResult) *browseModel {
+func newBrowseModel(dir location, result *browseResult) *browseModel {
 	m := &browseModel{
-		root:   root,
-		cwd:    root,
+		cwd:    dir,
 		theme:  style.Default(style.DetectAppearance(os.Getenv)),
 		result: result,
 	}
@@ -105,7 +86,7 @@ func newBrowseModel(root string, result *browseResult) *browseModel {
 }
 
 // reload re-lists m.cwd, resetting the cursor — called on construction
-// and every descent into a subdirectory.
+// and every move to another directory.
 func (m *browseModel) reload() {
 	entries, err := listDir(m.cwd)
 	if err != nil {
@@ -121,13 +102,9 @@ func (m *browseModel) reload() {
 func (m *browseModel) Init() tui.Cmd { return nil }
 
 // WindowTitle implements tui.WindowTitler, naming the directory being
-// listed — by its real name, even when it was given as ".".
+// listed.
 func (m *browseModel) WindowTitle() string {
-	dir := m.cwd
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-	return "9ed: browsing " + strings.TrimSuffix(filepath.Base(dir), "/") + "/"
+	return "9ed: browsing " + strings.TrimSuffix(filepath.Base(m.cwd.path), "/") + "/"
 }
 
 type browseNavMsg int
@@ -139,9 +116,13 @@ const (
 
 type browseEnterMsg struct{}
 
+// browseParentMsg goes up to the parent directory.
+type browseParentMsg struct{}
+
 // listEvent is the List widget's onEvent — j/k and the arrow keys move,
-// Enter opens the selected entry. No typeahead filter, no insert/flag/
-// note commands: this view only ever does one thing.
+// Enter opens the selected entry, Backspace/h/← go up a level. No
+// typeahead filter, no insert/flag/note commands: this view only ever
+// does one thing.
 func (m *browseModel) listEvent(e input.Event) tui.Msg {
 	ke, ok := e.(input.KeyEvent)
 	if !ok {
@@ -154,6 +135,8 @@ func (m *browseModel) listEvent(e input.Event) tui.Msg {
 		return browseDown
 	case ke.Key == input.KeyEnter:
 		return browseEnterMsg{}
+	case ke.Rune == 'h' || ke.Key == input.KeyBackspace || ke.Key == input.KeyLeft:
+		return browseParentMsg{}
 	}
 	return nil
 }
@@ -173,20 +156,31 @@ func (m *browseModel) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			return m, nil
 		}
 		entry := m.entries[m.cursor]
-		next := filepath.Join(m.cwd, entry.name)
+		next := m.cwd.join(entry.name)
 		if entry.isDir {
 			m.cwd = next
 			m.reload()
 			return m, nil
 		}
-		m.result.path = next
+		m.result.loc = next
 		m.result.chosen = true
 		return m, tui.Quit()
 
+	case browseParentMsg:
+		if m.cwd.isTop() {
+			return m, nil
+		}
+		from := filepath.Base(m.cwd.path)
+		m.cwd = m.cwd.dir()
+		m.reload()
+		// Land on the directory just left, so up-then-down is a no-op.
+		for i, e := range m.entries {
+			if e.name == from {
+				m.cursor = i
+			}
+		}
+
 	case input.KeyEvent:
-		// Ctrl+Q, not Ctrl+C — see main.go's Update for why (Ctrl+C is
-		// freed up for the editor's copy/cut/paste); kept consistent
-		// across every mode in the app, not just the main editor.
 		if v.Mod&input.ModCtrl != 0 && v.Rune == 'q' {
 			return m, tui.Quit()
 		}
@@ -197,6 +191,7 @@ func (m *browseModel) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	return m, nil
 }
 
+// View renders the directory listing plus a one-line status/help bar.
 func (m *browseModel) View() tui.Node {
 	titles := make([]string, len(m.entries))
 	for i, e := range m.entries {
@@ -208,9 +203,10 @@ func (m *browseModel) View() tui.Node {
 	}
 	list := widget.List(titles, m.cursor, widget.ListOptions{Theme: m.theme, Frameless: true}, m.listEvent)
 
-	status := fmt.Sprintf("%s  (%d entries)  —  j/k: move   enter: open   q: quit", m.cwd, len(m.entries))
+	keys := "j/k: move   enter: open   backspace: up   q: quit"
+	status := fmt.Sprintf("%s  (%d entries)  —  %s", m.cwd, len(m.entries), keys)
 	if m.err != "" {
-		status = fmt.Sprintf("%s  —  error: %s   q: quit", m.cwd, m.err)
+		status = fmt.Sprintf("%s  —  error: %s   %s", m.cwd, m.err, keys)
 	}
 	help := widget.StatusBar([]widget.Segment{{Text: status, Style: m.theme.ChromeText()}}, nil, nil, cell.Style{Bg: m.theme.Border})
 
@@ -220,16 +216,19 @@ func (m *browseModel) View() tui.Node {
 	)
 }
 
-// runBrowse runs the directory browser rooted at root (a bare `9ed`
-// invocation passes ".", `9ed <dir>` passes dir — see run()), returning
-// the chosen file's path, or ok=false if the user quit without picking
-// one — the latter is a clean exit, not an error.
-func runBrowse(root string) (path string, ok bool) {
+// runBrowse runs the browser from dir in its own tui.App, showing msg
+// (an error from an earlier attempt to open a file) until the next
+// move. picked=false with a nil err means the user quit without
+// choosing a file; a non-nil err means the browser itself failed.
+func runBrowse(dir location, msg string) (loc location, picked bool, err error) {
 	result := &browseResult{}
-	app := tui.NewApp(newBrowseModel(root, result), 80, 24)
-	if err := app.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "9ed:", err)
-		return "", false
+	m := newBrowseModel(dir, result)
+	if msg != "" {
+		m.err = msg
 	}
-	return result.path, result.chosen
+	app := tui.NewApp(m, 80, 24)
+	if err := app.Run(); err != nil {
+		return location{}, false, err
+	}
+	return result.loc, result.chosen, nil
 }
