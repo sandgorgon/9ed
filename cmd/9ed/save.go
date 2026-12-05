@@ -206,37 +206,48 @@ func (m *model) applySaveDone(v saveDoneMsg) tui.Cmd {
 	return cmd
 }
 
-// applySaveResult is applySaveDone's effect on the buffer.
+// applySaveResult is applySaveDone's effect on the buffer. A save
+// queued behind this one starts only after the result is applied: it
+// has to compare the disk against what this save wrote (m.disk), or
+// it would take this save's own write for someone else's and refuse.
 func (m *model) applySaveResult(v saveDoneMsg) tui.Cmd {
 	m.saving = false
-	var next tui.Cmd
+	quit := m.applySaveOutcome(v)
 	if m.saveQueued {
 		m.saveQueued = false
-		next = m.requestSave()
+		return m.requestSave()
 	}
+	if quit {
+		return tui.Quit()
+	}
+	return nil
+}
 
+// applySaveOutcome records a finished save in the model, and reports
+// whether save-and-quit should quit now.
+func (m *model) applySaveOutcome(v saveDoneMsg) (quit bool) {
 	if v.gen != m.fileGen {
 		if v.err != nil {
 			m.notice = fmt.Sprintf("earlier save of %s failed: %v", v.path, v.err)
 		}
-		return next
+		return false
 	}
 	if v.err != nil {
 		m.saveErr = v.err.Error()
 		m.quitAfterSave = false
-		return next
+		return false
 	}
 	if v.conflict {
 		m.diskConflict = true
 		m.quitAfterSave = false
-		return next
+		return false
 	}
 	m.saveErr = ""
 	m.disk, m.diskConflict = v.disk, false
 	if !bytes.Equal(m.reassemble(), v.src) || !bytes.Equal(m.notesFile.Marshal(), v.notes) {
 		m.notice = "saved — changes made while saving are still unsaved"
 		m.quitAfterSave = false
-		return next
+		return false
 	}
 	m.src, m.cards, m.edited, m.noteEdited, m.cursorPos = v.src, v.cards, nil, nil, nil
 	m.orphansEdited = false
@@ -245,10 +256,7 @@ func (m *model) applySaveResult(v saveDoneMsg) tui.Cmd {
 		m.cursor = max(len(m.cards)-1, 0)
 	}
 	m.publish()
-	if m.quitAfterSave && next == nil {
-		return tui.Quit()
-	}
-	return next
+	return m.quitAfterSave
 }
 
 // saveCmd reassembles the current deck and marshals the note sidecar
