@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/sandgorgon/tui/tui"
 
@@ -136,7 +137,15 @@ func removeFile(path string) error {
 // ever happen outside this function — every 9ed Save is exactly one of
 // these calls (via atomicWrite), matching the "no incremental disk
 // writes" design decision.
+//
+// A symlink is followed first (see followSymlinks): the rename has to
+// land on the file the link points to, or it would replace the link
+// itself with a regular file and leave the real file unchanged.
 func atomicWriteOS(path string, data []byte) error {
+	path, err := followSymlinks(path)
+	if err != nil {
+		return err
+	}
 	mode := os.FileMode(0o644)
 	if fi, err := os.Stat(path); err == nil {
 		mode = fi.Mode().Perm()
@@ -165,4 +174,32 @@ func atomicWriteOS(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmpPath, path)
+}
+
+// maxSymlinkHops bounds followSymlinks, the same limit Linux's own path
+// resolution uses (ELOOP after 40), so a link cycle is an error rather
+// than a hang.
+const maxSymlinkHops = 40
+
+// followSymlinks returns the path a chain of symlinks at path ends at.
+// Unlike filepath.EvalSymlinks, the final target doesn't have to exist:
+// saving through a dangling link creates the file it names. Only the
+// last component is followed hop by hop; a symlinked directory earlier
+// in the path needs no help, since the rename goes through it anyway.
+func followSymlinks(path string) (string, error) {
+	for range maxSymlinkHops {
+		fi, err := os.Lstat(path)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			return path, nil // a regular file, or nothing there yet
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return "", &os.PathError{Op: "save", Path: path, Err: syscall.ELOOP}
 }

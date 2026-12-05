@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,5 +82,64 @@ func TestReassembleInsertedCard(t *testing.T) {
 	}
 	if !strings.Contains(newCards[1].Title, "func A") || !strings.Contains(newCards[2].Title, "func New") || !strings.Contains(newCards[3].Title, "func B") {
 		t.Fatalf("cards out of order or wrong: %+v", newCards)
+	}
+}
+
+// TestAtomicWriteOSFollowsSymlink: saving through a symlink must write
+// the file the link points to and leave the link itself in place.
+// Renaming the temp file over the link's own path used to replace the
+// link with a regular file, leaving the real file unchanged.
+func TestAtomicWriteOSFollowsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "sub", "real.txt")
+	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Two hops, the first relative, so both kinds of link are followed.
+	mid := filepath.Join(dir, "mid.txt")
+	if err := os.Symlink(real, mid); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("mid.txt", link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := atomicWriteOS(link, []byte("new\n")); err != nil {
+		t.Fatalf("atomicWriteOS: %v", err)
+	}
+	for _, l := range []string{link, mid} {
+		if fi, err := os.Lstat(l); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s is no longer a symlink (err %v)", filepath.Base(l), err)
+		}
+	}
+	if got, _ := os.ReadFile(real); string(got) != "new\n" {
+		t.Errorf("real file = %q, want %q", got, "new\n")
+	}
+	if fi, _ := os.Stat(real); fi.Mode().Perm() != 0o600 {
+		t.Errorf("real file mode = %v, want 0600 kept", fi.Mode().Perm())
+	}
+}
+
+// TestAtomicWriteOSDanglingSymlink: a link whose target doesn't exist
+// yet creates the target, like any editor's "open to create" through a
+// link, rather than replacing the link.
+func TestAtomicWriteOSDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "link.txt")
+	if err := os.Symlink("target.txt", link); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWriteOS(link, []byte("hi\n")); err != nil {
+		t.Fatalf("atomicWriteOS: %v", err)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("link replaced (err %v)", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "target.txt")); string(got) != "hi\n" {
+		t.Errorf("target = %q, want %q", got, "hi\n")
 	}
 }
