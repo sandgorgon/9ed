@@ -583,8 +583,11 @@ in the namespace.
 ## Search and replace
 
 `/` from Nav mode searches both a card's title and its body — a plain
-query behaves like a substring search, but it's actually a
-case-insensitive regexp, so real patterns work too. Matching cards are
+query behaves like a substring search, but it's actually a regexp, so
+real patterns work too. It ignores case unless the query has an
+uppercase letter of its own ("smart case"): `walrus` finds `Walrus`,
+but `Walrus` only finds `Walrus`. A letter in an escape like `\S` or
+`\p{Lu}` doesn't count. Matching cards are
 listed live as you type; `Enter` opens the current one in Edit mode,
 landing the cursor on its first body match (not the default end-of-body
 position) and highlighting every match in the card. `Ctrl+N`/`Ctrl+P`

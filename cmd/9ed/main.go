@@ -86,7 +86,8 @@ one-row-per-card outline instead):
   gg / G       first / last card
   {n}G         goto line n
   PgUp/PgDn    scroll a page (outline: move a page of cards)
-  /            search titles and bodies (regexp); ^r for replace
+  /            search titles and bodies (regexp; ignores case unless
+               the query has a capital); ^r for replace
   click        select and edit the clicked card
   wheel        scroll up/down
   v            switch between document and outline view
