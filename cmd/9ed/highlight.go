@@ -19,12 +19,12 @@ import (
 // extension with none — anything segmenterFor falls back to
 // deck.PlainSegmenter for. Go and kyu keep their own real-tokenizer
 // highlighters (goHighlights via go/scanner, kyuHighlights via 9sh's
-// own kyu/lexer) since both ship an exact tokenizer already; C/C++,
-// Bash, Haskell, and Markdown use the shared regex engine below, per
-// this project's existing tolerance for a "good enough" heuristic
-// rather than a real grammar for those languages — see CSegmenter's,
-// BashSegmenter's, and HaskellSegmenter's own doc comments making the
-// same trade-off for structural segmentation.
+// own kyu/lexer) since both ship an exact tokenizer already; every
+// other language uses the shared regex engine below, per this
+// project's existing tolerance for a "good enough" heuristic rather
+// than a real grammar for those languages — see CSegmenter's,
+// BashSegmenter's, HaskellSegmenter's and lineSegment's own doc
+// comments making the same trade-off for structural segmentation.
 func highlightsFor(ext string, body string, theme style.Theme) []widget.StyleSpan {
 	switch ext {
 	case ".go":

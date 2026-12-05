@@ -2097,7 +2097,7 @@ var helpSections = []helpSection{
 	}},
 	{"LINK PICKER (l)", [][2]string{
 		{"j/k, up/down", "move"},
-		{"enter", "follow"},
+		{"enter", "follow, or jump to a card that mentions this one"},
 		{"q", "back"},
 	}},
 	{"LINK FORMS (what 'l' finds)", [][2]string{
@@ -2113,6 +2113,12 @@ var helpSections = []helpSection{
 		{"following", "opens in place (needs saved changes) or hands off to"},
 		{"", "another 9ed that has the file open; ^o returns"},
 		{"↩ mentioned in", "a card that mentions this one; enter jumps there"},
+	}},
+	{"ORPHANED NOTES (N)", [][2]string{
+		{"j/k, up/down", "move"},
+		{"enter", "attach to the current card"},
+		{"d", "delete"},
+		{"q", "back"},
 	}},
 	{"BUFFER PICKER (b)", [][2]string{
 		{"j/k, up/down", "move"},

@@ -19,7 +19,7 @@ Python, Rust, JavaScript/TypeScript, YAML and TOML (plus a plain-text
 fallback for anything else),
 Nav/Edit mode shell with `o`/`O` card insertion, `gg`/`G`/`PgUp`/`PgDn`/
 cross-card-jump navigation (restoring each card's cursor position across
-a jump), full-text search across titles and bodies with regexp,
+a jump), full-text smart-case search across titles and bodies with regexp,
 jump-to-match/`Ctrl+N`/`Ctrl+P` walking, match highlighting, and
 whole-file confirm-replace (see [Search and
 replace](#search-and-replace) below), directory browsing for bare
@@ -37,14 +37,17 @@ in a themed gutter, syntax highlighting for every language it segments (see
 mode (see [Mouse support](#mouse-support) below), atomic save, a runtime
 light/dark theme toggle (`t`), soft line wrap in Edit mode (`w`/`Ctrl+W`,
 see [Line wrapping](#line-wrapping) below), a 9P server
-surface for a running buffer with writable card bodies, `/goto` and a
+surface for a running buffer with `/body`, writable card bodies, `/goto` and a
 `/ctl` to save and reload (see [Scripting a buffer](#scripting-a-buffer)),
 namespace-aware open/save (relative paths from the working
 directory, absolute ones through 9sh's namespace when it has them) with
 support for opening a nonexistent path to create a new file (see
-[Namespace-aware file I/O](#namespace-aware-file-io) below), and card
-annotations — markdown notes plus `todo`/`needs-review` badges (see
-[Card annotations](#card-annotations) below). `9auth` is deliberately
+[Namespace-aware file I/O](#namespace-aware-file-io) below), card
+annotations — markdown notes plus `todo`/`needs-review` badges, with
+orphaned notes listed for reattaching (see
+[Card annotations](#card-annotations) below), and link following that
+also jumps to the cards that mention the current one (see
+[Following links](#following-links) below). `9auth` is deliberately
 not integrated directly; see [`upstream-specs/`](upstream-specs/) for
 gaps this project has filed against its own dependencies along the
 way.
@@ -147,6 +150,7 @@ even installed it, or searching this page.
 | `Enter` | Edit the highlighted card |
 | `o` / `O` | Insert a new card below / above |
 | `n` | Edit the card's note |
+| `N` | List orphaned notes (see [Card annotations](#card-annotations)) |
 | `f` | Toggle its `todo` flag |
 | `r` | Toggle its `needs-review` flag |
 | `u` | Revert unsaved edits to this card |
@@ -155,7 +159,7 @@ even installed it, or searching this page.
 | `p` / `P` | Paste card below / above |
 | `/` | Search |
 | `b` | Open the buffer picker |
-| `l` | List the card's links; `Enter` follows one |
+| `l` | List the card's links and the cards that mention it; `Enter` jumps |
 | `Ctrl+O` | Back to where a link was followed from |
 | `t` | Toggle light/dark theme |
 | `w` | Toggle line wrap in Edit mode (see [Line wrapping](#line-wrapping)) |
@@ -204,12 +208,21 @@ even installed it, or searching this page.
 | Key | Action |
 |---|---|
 | `j`/`k`, `↑`/`↓` | Move |
-| `Enter` | Follow the link (opens another file in place if needed) |
+| `Enter` | Follow the link (opens another file in place if needed), or jump to a card that mentions this one |
 | `q` | Back |
 
 The status line shows what `Enter` will do for the selected link. The
 `?` help screen has a "LINK FORMS" reference of what counts as a link;
 see also [Following links](#following-links).
+
+**Orphaned notes** (`N` from Nav):
+
+| Key | Action |
+|---|---|
+| `j`/`k`, `↑`/`↓` | Move |
+| `Enter` | Attach the note to the current card |
+| `d` | Delete the note |
+| `q` | Back |
 
 **Buffer picker** (`b` from Nav):
 
