@@ -13,7 +13,7 @@ modules in the same family, [`9vcs`](https://github.com/sandgorgon/9vcs) and
 [`9auth`](https://github.com/sandgorgon/9auth), are deliberately *not*
 dependencies — see [Why no `9auth`](#why-no-9auth) below.
 
-Status (`v0.14.2`): M0–M12 implemented —
+Status (`v0.15.0`): M0–M12 implemented —
 deck segmentation for all six target languages (Markdown, Go, Bash,
 C/C++, Haskell, `kyu`, plus a plain-text fallback for anything else),
 Nav/Edit mode shell with `o`/`O` card insertion, `gg`/`G`/`PgUp`/`PgDn`/
@@ -460,6 +460,16 @@ default (not every app wants click-to-focus). In Edit mode, a click
 places the cursor and a drag selects text (`tui`'s own `TextArea`
 handling), on wrapped rows too. The directory browser and buffer picker
 stay keyboard-only for now.
+
+## Window title
+
+9ed sets your terminal's window title, which is what a terminal tab or
+a [9mux](https://github.com/sandgorgon/9mux) pane shows: `9ed: main.go`
+while editing, `9ed: main.go [unsaved]` once there are unsaved changes
+(the same mark as the status line), and `9ed: browsing <dir>/` in the
+directory browser. Following a link to another file retitles too. When
+9ed exits, the terminal's previous title comes back (on terminals that
+keep a title stack, which most xterm-compatible ones do).
 
 ## Plumbing
 
