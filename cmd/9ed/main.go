@@ -171,6 +171,11 @@ func run() int {
 		return 0
 	}
 	if len(os.Args) > 2 {
+		if !strings.HasPrefix(os.Args[1], "-") {
+			// Each 9ed is one buffer (see buffers.go): another file is
+			// another 9ed, in its own terminal.
+			fmt.Fprintln(os.Stderr, "9ed: one file per 9ed — run a 9ed for each file, in its own terminal ('b' lists the others)")
+		}
 		fmt.Fprintln(os.Stderr, "usage: 9ed [file[:line] | dir]  (9ed -h for help)")
 		return 1
 	}
