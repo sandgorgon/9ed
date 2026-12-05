@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.1 - 2026-12-05
+
+- The window title is now named through `tui` v0.18.0's `WindowTitler`,
+  which writes it after each redraw. Two title updates close together
+  could otherwise reach the terminal in the wrong order and leave a
+  stale title showing. No visible change otherwise.
+
 ## 0.15.0 - 2026-12-05
 
 - 9ed sets the terminal's window title, which is what a terminal tab or

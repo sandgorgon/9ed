@@ -91,8 +91,6 @@ type browseModel struct {
 	err     string // last listDir error, if any
 	theme   style.Theme
 	result  *browseResult
-
-	shownTitle string // last window title sent; see windowTitle
 }
 
 func newBrowseModel(root string, result *browseResult) *browseModel {
@@ -120,14 +118,11 @@ func (m *browseModel) reload() {
 	m.cursor = 0
 }
 
-func (m *browseModel) Init() tui.Cmd {
-	m.shownTitle = m.windowTitle()
-	return tui.SetTitle(m.shownTitle)
-}
+func (m *browseModel) Init() tui.Cmd { return nil }
 
-// windowTitle names the directory being listed — by its real name,
-// even when it was given as ".".
-func (m *browseModel) windowTitle() string {
+// WindowTitle implements tui.WindowTitler, naming the directory being
+// listed — by its real name, even when it was given as ".".
+func (m *browseModel) WindowTitle() string {
 	dir := m.cwd
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
@@ -163,21 +158,7 @@ func (m *browseModel) listEvent(e input.Event) tui.Msg {
 	return nil
 }
 
-// Update handles msg (see update), then retitles the terminal if the
-// listed directory changed.
 func (m *browseModel) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
-	if m.shownTitle == "" {
-		m.shownTitle = m.windowTitle() // what Init set
-	}
-	next, cmd := m.update(msg)
-	if t := m.windowTitle(); t != m.shownTitle {
-		m.shownTitle = t
-		cmd = tui.Batch(cmd, tui.SetTitle(t))
-	}
-	return next, cmd
-}
-
-func (m *browseModel) update(msg tui.Msg) (tui.Model, tui.Cmd) {
 	switch v := msg.(type) {
 	case browseNavMsg:
 		switch v {
