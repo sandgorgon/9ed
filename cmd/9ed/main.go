@@ -787,20 +787,33 @@ func (m *model) helpStyle() cell.Style {
 	return m.theme.ChromeText()
 }
 
-// statusLine appends the last save error (if any) to rest, so a failed
-// save is visible without a dedicated status area.
-func (m *model) statusLine(rest string) string {
+// statusLine adds the current messages — a notice, the last save's
+// error, a disk conflict — to a status line of the form
+// "<file and state>  —  <keys>". They go right after the file part,
+// before the key list: Nav's key list alone is wider than most
+// terminals, so anything after it would be cut off unseen.
+func (m *model) statusLine(text string) string {
+	var msgs string
 	if m.notice != "" {
-		rest += "  " + m.notice
+		msgs += "  " + m.notice
 	}
-	if m.saveErr != "" {
-		return rest + "  save failed: " + m.saveErr
+	switch {
+	case m.saveErr != "":
+		msgs += "  save failed: " + m.saveErr
+	case m.diskConflict:
+		msgs += "  not saved: file changed on disk — ^s: overwrite it   ^l: reload it (drops your edits)"
 	}
-	if m.diskConflict {
-		return rest + "  not saved: file changed on disk — ^s: overwrite it   ^l: reload it (drops your edits)"
+	if msgs == "" {
+		return text
 	}
-	return rest
+	if head, keys, ok := strings.Cut(text, statusSep); ok {
+		return head + msgs + statusSep + keys
+	}
+	return text + msgs
 }
+
+// statusSep separates a status line's file part from its key list.
+const statusSep = "  —  "
 
 // chromeBg is the background shared by every mode's bottom status/help
 // bar and, in Edit mode, the line-number gutter (see editView) — the

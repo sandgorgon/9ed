@@ -130,3 +130,17 @@ func TestNavIgnoresCtrlLetters(t *testing.T) {
 		t.Error("Ctrl+O in Nav no longer goes back")
 	}
 }
+
+// TestStatusMessagesComeBeforeKeys: a message is shown before the key
+// list, which is wider than most terminals and gets cut off first.
+func TestStatusMessagesComeBeforeKeys(t *testing.T) {
+	m := newNavTestModel(2)
+	m.saveErr = "disk full"
+	got := m.statusLine("f.go  (2 cards)  —  j/k: move   q: quit")
+	if !strings.HasPrefix(got, "f.go  (2 cards)  save failed: disk full  —  ") {
+		t.Errorf("statusLine = %q, want the error right after the file part", got)
+	}
+	if got := m.statusLine("no separator"); got != "no separator  save failed: disk full" {
+		t.Errorf("statusLine without a key list = %q", got)
+	}
+}
