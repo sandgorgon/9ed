@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.18.0 - 2026-12-05
+
+- **Cut and paste in Edit mode can be undone.** Each is one `Ctrl+Z`
+  step, and undo goes on back through what you typed before them.
+  Before, a cut or paste wiped the card's undo history.
+- `Ctrl+N`/`Ctrl+P` to a match in the card you're editing no longer
+  wipes its undo history.
+- **Fixed: a script's write to the card you were editing was lost.**
+  Text written over 9P to that card didn't show in the editor, and
+  your next keystroke replaced it with what was on screen. It now
+  shows at once, as one undo step. This was in every version with 9P.
+- Needs tui v0.19.0.
+
 ## 0.17.1 - 2026-12-05
 
 - **Fixed: a false "file changed on disk" after saving twice quickly.**
