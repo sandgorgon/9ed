@@ -122,8 +122,8 @@ clipboard where the terminal allows it (OSC 52).
 
 **Undoing.** `u` in Nav reverts the current card to how it was when the
 file was opened or last saved. In Edit mode, `Ctrl+Z` undoes step by
-step, but its history is per visit: it's lost when you leave the card,
-and after a cut or paste of a selection. `u` still works then.
+step — cuts and pastes included — but its history is per visit: it's
+lost when you leave the card. `u` still works then.
 
 **Search and replace.** `/` in Nav starts a search: cards whose title
 or text match are listed as you type, and `Enter` opens the current one
