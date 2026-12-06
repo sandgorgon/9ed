@@ -14,6 +14,7 @@ package main
 
 import (
 	"fmt"
+	"github.com/sandgorgon/tui/widget"
 	"regexp"
 	"slices"
 	"unicode"
@@ -183,20 +184,29 @@ func prevMatchBefore(matches [][2]int, from int) (span [2]int, ok bool) {
 }
 
 // setJumpTarget sets gotoLineCursor/gotoLineCard to jump the cursor to
-// offset in card idx's body, and bumps jumpGen so editView's TextArea
-// remounts even when idx == m.cursor already. Moving to a *different*
-// card gets a remount for free (its Span differs, so its Key differs —
-// see editView), but TextAreaOptions.InitialCursor is documented as
-// read only once at mount, so repositioning within the *same*
-// already-mounted card (search's Ctrl+N/Ctrl+P landing on another match
-// in the card you're already reading) needs a manufactured remount to
-// take effect at all — the same "InitialCursor won't just apply itself"
-// constraint the jump/return cursor-restore saga (see jumpCard's doc
-// comment) fought for a different reason.
+// offset in card idx's body. Moving to a *different* card mounts a new
+// TextArea (its Span, so its Key, differs — see editView), which reads
+// gotoLineCursor as its InitialCursor. Within the card already shown
+// (search's Ctrl+N/Ctrl+P landing on another match in it), the cursor
+// moves through m.liveEdit instead, so the card's undo history isn't
+// lost to a remount; and if that card isn't mounted right now, the
+// mount reads gotoLineCursor as before.
 func (m *model) setJumpTarget(idx, offset int) {
 	m.gotoLineCursor = &offset
 	m.gotoLineCard = idx
-	m.jumpGen++
+	if idx == m.cursor {
+		m.liveEditCard(0, 0, "", offset)
+	}
+}
+
+// liveEditCard has editView's TextArea replace [start, end) of the
+// current card's body with text and put the cursor at cursor, as one
+// undo step (or none, for a cursor move) — see model.liveEdit. If the
+// TextArea isn't mounted, the next mount ignores it: by then Value and
+// InitialCursor come from the model, which the caller has updated.
+func (m *model) liveEditCard(start, end int, text string, cursor int) {
+	m.liveEditSeq++
+	m.liveEdit = widget.TextAreaEdit{Seq: m.liveEditSeq, Start: start, End: end, Text: text, Cursor: cursor}
 }
 
 // liveCursorPos returns the current card's most recently known cursor

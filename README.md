@@ -48,12 +48,12 @@ go install github.com/sandgorgon/9ed/cmd/9ed@latest
 Or download a binary from the
 [Releases page](https://github.com/sandgorgon/9ed/releases). Each
 release has archives for Linux and macOS on amd64 and arm64, each with
-a `.sha256` checksum. For example, for v0.17.1 on 64-bit Linux:
+a `.sha256` checksum. For example, for v0.18.0 on 64-bit Linux:
 
 ```
-curl -LO https://github.com/sandgorgon/9ed/releases/download/v0.17.1/9ed_v0.17.1_linux_amd64.tar.gz
-tar xzf 9ed_v0.17.1_linux_amd64.tar.gz
-mv 9ed_v0.17.1_linux_amd64/9ed ~/.local/bin/   # or anywhere on your PATH
+curl -LO https://github.com/sandgorgon/9ed/releases/download/v0.18.0/9ed_v0.18.0_linux_amd64.tar.gz
+tar xzf 9ed_v0.18.0_linux_amd64.tar.gz
+mv 9ed_v0.18.0_linux_amd64/9ed ~/.local/bin/   # or anywhere on your PATH
 ```
 
 Or build from source:
@@ -122,8 +122,8 @@ clipboard where the terminal allows it (OSC 52).
 
 **Undoing.** `u` in Nav reverts the current card to how it was when the
 file was opened or last saved. In Edit mode, `Ctrl+Z` undoes step by
-step, but its history is per visit: it's lost when you leave the card,
-and after a cut or paste of a selection. `u` still works then.
+step — cuts and pastes included — but its history is per visit: it's
+lost when you leave the card. `u` still works then.
 
 **Search and replace.** `/` in Nav starts a search: cards whose title
 or text match are listed as you type, and `Enter` opens the current one

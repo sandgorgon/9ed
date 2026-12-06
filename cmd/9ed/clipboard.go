@@ -31,33 +31,11 @@
 // the cost of not seeing something another application put on the
 // clipboard.
 //
-// Known limitation, not yet fixable locally: Edit mode's selection
-// cut/paste (cutSelection/pasteAtCursor below) can't apply their edit
-// to the live, mounted TextArea the way a real keystroke would —
-// TextArea's Value is read once at mount (see its own doc comment),
-// and tui.App.Dispatch (what any Cmd/Msg a Model.Update returns
-// ultimately drives) only ever calls Model.Update again; it never
-// forwards to the focused widget's HandleEvent the way a real
-// terminal-sourced input.Event does via HandleInput. So there is no
-// way for 9ed's own code to push text into an already-mounted
-// TextArea while going through its internal editBuffer.insertString/
-// removeSelectionNoUndo — the same calls a real keystroke uses, which
-// DO record proper undo/redo. Instead, both functions rewrite
-// m.edited directly and force a fresh mount (bumping m.jumpGen, the
-// same trick search's Ctrl+N/Ctrl+P already uses for a same-card
-// jump — see editView's Key comment), which means: a fresh TextArea
-// instance, with an EMPTY undo/redo history — Ctrl+Z cannot undo the
-// cut/paste itself, or anything typed in that card before it, once
-// the remount happens. Nav mode's 'u' (revertCard) still recovers
-// from this — it discards the card's entire m.edited entry back to
-// session start, cut/paste included — just not as a single
-// fine-grained undo step. Confirmed by reading tui/app.go's
-// Dispatch/HandleInput directly, the same discipline tui#15/#18/#20/
-// #42 were each run down with: this is a real capability gap in tui
-// (no way for a host Model to apply a widget-internal, undo-tracked
-// edit to a live-focused widget from outside a real keystroke), not
-// a workaround waiting to be found — worth its own upstream spec if
-// finer-grained undo across these commands ever becomes worth having.
+// Undo: Edit mode's selection cut and paste change the mounted
+// TextArea through TextAreaOptions.Edit (see model.liveEdit), not by
+// remounting it with a new Value, so each is one Ctrl+Z step and the
+// card's earlier undo history survives. Before tui had that, they
+// remounted, which threw the history away.
 package main
 
 import (
@@ -137,10 +115,10 @@ func (m *model) cutSelection() {
 		return
 	}
 	m.setRegister(string(body[start:end]))
+	m.liveEditCard(start, end, "", start)
 	m.setEdited(m.cursor, string(body[:start])+string(body[end:]))
 	m.setCursorPos(m.cursor, start)
 	m.clearEditSelection()
-	m.jumpGen++
 	m.publish()
 }
 
@@ -161,10 +139,11 @@ func (m *model) pasteAtCursor() {
 	}
 	start = max(0, min(start, len(body)))
 	end = max(0, min(end, len(body)))
+	cursor := start + len([]rune(m.register))
+	m.liveEditCard(start, end, m.register, cursor)
 	m.setEdited(m.cursor, string(body[:start])+m.register+string(body[end:]))
-	m.setCursorPos(m.cursor, start+len([]rune(m.register)))
+	m.setCursorPos(m.cursor, cursor)
 	m.clearEditSelection()
-	m.jumpGen++
 	m.publish()
 }
 

@@ -504,11 +504,18 @@ type model struct {
 	// committed search replaces it.
 	activeSearch string
 
-	// jumpGen forces editView's TextArea to remount on a same-card cursor
-	// jump (search's Ctrl+N/Ctrl+P landing on another match in the card
-	// already open) — see setJumpTarget's doc comment for why a plain
-	// InitialCursor change isn't enough on its own.
+	// jumpGen forces editView's TextArea to remount when the shown
+	// card's Span alone can't tell it changed: opening another file
+	// (see openFile), whose first card can have the old one's Span.
 	jumpGen int
+
+	// liveEdit is the change editView's mounted TextArea applies next
+	// (see liveEditCard); liveEditSeq numbers them. Changing the text
+	// or cursor this way, rather than remounting with a new Value,
+	// keeps the card's Ctrl+Z history and makes the change itself one
+	// undo step.
+	liveEdit    widget.TextAreaEdit
+	liveEditSeq int
 
 	// gotoLineCursor/gotoLineCard (see goto.go's goToLine and search.go's
 	// setJumpTarget) are the rune offset within a card's body the cursor
@@ -1312,6 +1319,16 @@ func (m *model) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 			v.result <- fmt.Errorf("no such card %d", v.cardIdx)
 			return m, waitForP9Write(m.writes)
 		}
+		if v.cardIdx == m.cursor {
+			// The card may be open in Edit mode: show the write there
+			// (as one undo step) rather than leaving the TextArea on
+			// the old text, where the next keystroke would put it back.
+			old := []rune(m.cardBody(v.cardIdx))
+			cursor := min(m.liveCursorPos(), len([]rune(string(v.content))))
+			m.liveEditCard(0, len(old), string(v.content), cursor)
+			m.setCursorPos(v.cardIdx, cursor)
+			m.clearEditSelection()
+		}
 		m.setEdited(v.cardIdx, string(v.content))
 		m.publish()
 		v.result <- nil
@@ -1944,6 +1961,7 @@ func (m *model) editView() tui.Node {
 		Value:             body,
 		Highlights:        highlights,
 		InitialCursor:     initialCursor,
+		Edit:              m.liveEdit,
 		Gutter:            gutter,
 		OnChange:          func(v string) tui.Msg { return editChangedMsg{value: v} },
 		OnCursorChange:    func(offset int) tui.Msg { return cursorMovedMsg{offset: offset} },
@@ -1971,11 +1989,10 @@ func (m *model) editView() tui.Node {
 	// unique per currently-live card (the coverage invariant guarantees
 	// no two cards overlap), so it changes exactly when the shown card
 	// does, covering that case too. jumpGen is folded in on top of Span
-	// for the one case Span alone can't distinguish: search's Ctrl+N/
-	// Ctrl+P landing on a second match *within* the same card (see
-	// setJumpTarget) — Span is unchanged there, so without jumpGen the
-	// existing widget instance would be reused and never see the new
-	// InitialCursor at all.
+	// for the one case Span alone can't distinguish: another file opened
+	// (see openFile). Changes within the card shown — cut, paste, a
+	// search match in the same card, a 9P write — don't remount; they
+	// go through m.liveEdit (see liveEditCard), keeping undo history.
 	help := m.statusBarNode(m.statusLine(fmt.Sprintf("%s%s  [%s]  —  esc: back to nav   ^up/^down: prev/next card   ^w: wrap   ^c/^x/^v: copy/cut/paste   ^s: save   ^q: quit", m.path, m.dirtyMark(), card.Kind)),
 		m.helpStyle())
 
