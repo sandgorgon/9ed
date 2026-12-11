@@ -159,9 +159,11 @@ it, `a` replaces all the rest, and `q` stops.
 and scrolls sideways instead. `w` in Nav (or `Ctrl+W` in Edit mode)
 switches. Wrapping only affects the display, never the file.
 
-**Theme.** `t` switches between light and dark. 9ed starts light if
-your terminal says its background is light (through `$COLORFGBG`), and
-dark otherwise.
+**Theme.** 9ed draws every color itself, text and background included,
+so it looks the same in any terminal, whatever your terminal's own
+color scheme. `t` switches between its light and dark themes. 9ed
+starts light if your terminal says its background is light (through
+`$COLORFGBG`, which many terminals don't set), and dark otherwise.
 
 **Mouse.** In Nav, click a card to edit it and use the wheel to scroll.
 In Edit mode, click to place the cursor and drag to select.

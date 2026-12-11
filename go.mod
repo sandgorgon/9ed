@@ -4,7 +4,7 @@ go 1.26.5
 
 require (
 	github.com/sandgorgon/9p v0.12.3
-	github.com/sandgorgon/tui v0.19.1
+	github.com/sandgorgon/tui v0.20.0
 )
 
 require github.com/sandgorgon/9sh v0.26.0
