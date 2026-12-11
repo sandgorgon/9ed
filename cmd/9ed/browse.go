@@ -78,7 +78,7 @@ type browseModel struct {
 func newBrowseModel(dir location, result *browseResult) *browseModel {
 	m := &browseModel{
 		cwd:    dir,
-		theme:  style.Default(style.DetectAppearance(os.Getenv)),
+		theme:  themeFor(style.DetectAppearance(os.Getenv)),
 		result: result,
 	}
 	m.reload()
@@ -192,6 +192,11 @@ func (m *browseModel) Update(msg tui.Msg) (tui.Model, tui.Cmd) {
 }
 
 // View renders the directory listing plus a one-line status/help bar.
+// BaseColors: see model.BaseColors.
+func (m *browseModel) BaseColors() (fg, bg cell.Color) {
+	return m.theme.Foreground, m.theme.Background
+}
+
 func (m *browseModel) View() tui.Node {
 	titles := make([]string, len(m.entries))
 	for i, e := range m.entries {

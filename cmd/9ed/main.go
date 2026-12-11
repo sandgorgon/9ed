@@ -616,9 +616,9 @@ type model struct {
 	// rather than assume it tracks cards 1:1 at all times.
 	refs [][]int
 
-	// theme is the active color theme, initially style.DefaultDark or
-	// style.DefaultLight per style.DetectAppearance's $COLORFGBG-based
-	// guess (see newModel), and flippable at runtime with 't' (see the
+	// theme is the active color theme (see themeFor), dark or light
+	// per style.DetectAppearance's $COLORFGBG-based guess (see
+	// newModel), and flippable at runtime with 't' (see the
 	// input.KeyEvent case in Update) — every render reads m.theme rather
 	// than calling style.DefaultDark() directly, so the toggle actually
 	// takes effect.
@@ -697,7 +697,7 @@ func (m *model) toggleSoftWrap() {
 }
 
 func newModel(path string, src []byte, seg deck.Segmenter, cards []deck.Card, writes chan p9WriteMsg, gotos chan p9GotoMsg) *model {
-	theme := style.Default(style.DetectAppearance(os.Getenv))
+	theme := themeFor(style.DetectAppearance(os.Getenv))
 	return &model{
 		loc: resolveArg(path), path: path, src: src, seg: seg, cards: cards, theme: theme,
 		view: &bufferView{}, writes: writes, gotos: gotos,
@@ -713,10 +713,34 @@ func newModel(path string, src []byte, seg deck.Segmenter, cards []deck.Card, wr
 // again, regardless of what $COLORFGBG says.
 func (m *model) toggleTheme() {
 	if m.theme.Appearance == style.Light {
-		m.theme = style.DefaultDark()
+		m.theme = themeFor(style.Dark)
 	} else {
-		m.theme = style.DefaultLight()
+		m.theme = themeFor(style.Light)
 	}
+}
+
+// themeFor is 9ed's theme for an appearance: tui's default, made opaque,
+// so 9ed owns every color on its screen — the text and the background
+// as well as the roles — rather than leaving plain text and the
+// background to the terminal. Mixing the two could make text vanish:
+// the terminal's dark default text on 9ed's dark current-card shade,
+// in a light terminal whose appearance $COLORFGBG doesn't report. See
+// BaseColors. The light theme's background is pure white, a little
+// brighter than tui's, leaving room for the current card's shade (see
+// currentCardBg) with every color still at 4:1 contrast on it.
+func themeFor(a style.Appearance) style.Theme {
+	t := style.Default(a)
+	if a == style.Light {
+		t.Background = cell.RGBColor(255, 255, 255)
+	}
+	return t.Opaque()
+}
+
+// BaseColors makes 9ed's theme color every cell (tui.BaseColorer):
+// anything painted without a foreground or background, blank space
+// included, gets the theme's.
+func (m *model) BaseColors() (fg, bg cell.Color) {
+	return m.theme.Foreground, m.theme.Background
 }
 
 // cardBody returns card i's current text: the edited version if one
