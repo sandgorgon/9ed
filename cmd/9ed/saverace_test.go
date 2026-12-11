@@ -18,7 +18,7 @@ func saveTestModel(t *testing.T, name, content string) (*model, string) {
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	seg := segmenterFor(path)
+	seg := segmenterFor(path, nil)
 	return newModel(path, []byte(content), seg, seg.Segment([]byte(content)), nil, nil), path
 }
 
@@ -49,7 +49,7 @@ func TestStaleSaveAfterOpenFileIsIgnored(t *testing.T) {
 	if err := os.WriteFile(bPath, bSrc, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	seg := segmenterFor(bPath)
+	seg := segmenterFor(bPath, nil)
 	m.openFile(resolveArg(bPath), bSrc, seg, seg.Segment(bSrc))
 
 	m, _ = update(t, m, save())

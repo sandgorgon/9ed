@@ -1,3 +1,4 @@
 preamble  name=""           [0,88) "#!/bin/bash"
 func      name="greet"      [88,163) "greet() {"
-func      name="cleanup"    [163,284) "cleanup()"
+func      name="cleanup"    [163,265) "cleanup()"
+top-level name=""           [265,284) "greet \"$1\""

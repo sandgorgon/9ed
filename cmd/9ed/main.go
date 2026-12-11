@@ -220,7 +220,7 @@ func run() int {
 			}
 		}
 	}
-	seg := segmenterFor(loc.path)
+	seg := segmenterFor(loc.path, src)
 
 	writes := make(chan p9WriteMsg)
 	gotos := make(chan p9GotoMsg)
@@ -311,13 +311,14 @@ func browseAndOpen(dir location) (loc location, src []byte, code int, ok bool) {
 	}
 }
 
-// segmenterFor picks a deck.Segmenter by file extension, falling back to
+// segmenterFor picks a deck.Segmenter by langExt (the file's extension,
+// or what its name or #! line says it is), falling back to
 // deck.PlainSegmenter (one whole-file card) for anything it doesn't
 // recognize — the same "no structure found" shape every other Segmenter
 // already degrades to, just applied unconditionally instead of refusing
 // to open the file at all.
-func segmenterFor(path string) deck.Segmenter {
-	switch filepath.Ext(path) {
+func segmenterFor(path string, src []byte) deck.Segmenter {
+	switch langExt(path, src) {
 	case ".go":
 		return deck.GoSegmenter{}
 	case ".md", ".markdown":
@@ -358,6 +359,12 @@ func segmenterFor(path string) deck.Segmenter {
 // are now fixed (tui v0.3.1 / v0.4.0); re-verified live before
 // re-landing this a third time.
 type model struct {
+	// splitNoteSrc and splitNoteText cache splitNote's answer for the
+	// src it was computed from (a new src, after a save or reload, is a
+	// new slice), so a render doesn't reparse the file.
+	splitNoteSrc  []byte
+	splitNoteText string
+
 	// loc is where the open file lives (see paths.go) — every read and
 	// write of it goes there. path is how it's shown: loc.String() for
 	// a file opened by link, or the path as typed on the command line.
@@ -793,6 +800,27 @@ func (m *model) tryQuit() tui.Cmd {
 // separate from, and in addition to, the per-card dirty markers in
 // navView, which show *which* cards changed rather than just whether
 // anything did.
+// splitNote explains a file shown as one card because it doesn't parse:
+// for kyu, the parse error 9sh would give ("kyu: line 3: echo is a
+// function: write echo(\"hi\") (shown as one card)"), so the reason
+// is in view where the file is being edited. It's "" otherwise. It
+// describes the file as last read or saved, as the cards do.
+func (m *model) splitNote() string {
+	if len(m.cards) != 1 || len(m.src) == 0 {
+		return ""
+	}
+	if ext := langExt(m.path, m.src); ext != ".ky" && ext != ".kyu" {
+		return ""
+	}
+	if len(m.splitNoteSrc) != len(m.src) || &m.splitNoteSrc[0] != &m.src[0] {
+		m.splitNoteSrc, m.splitNoteText = m.src, ""
+		if err := deck.KyuError(m.src); err != nil {
+			m.splitNoteText = "kyu: " + err.Error() + " (shown as one card)"
+		}
+	}
+	return m.splitNoteText
+}
+
 func (m *model) dirtyMark() string {
 	if m.hasUnsavedChanges() {
 		return " [unsaved]"
@@ -1795,7 +1823,9 @@ func (m *model) navView() tui.Node {
 }
 
 // navStatusText is Nav mode's status line before statusLine's notice/
-// error suffix: the path and card count, then the key hints — or, when
+// error suffix: the path and card count, then (in the document view,
+// which has no header rows) the current card's kind and title, then
+// the key hints — or, when
 // the highlighted card's row had to be shortened (see fitNavRow), its
 // full title in their place, since the hints are always one '?' away
 // and the title is otherwise unreadable.
@@ -1807,10 +1837,21 @@ func (m *model) navStatusText(cursorTruncated bool) string {
 		head += fmt.Sprintf("  %d orphaned notes (N)", n)
 	}
 	head += statusSep
+	if note := m.splitNote(); note != "" {
+		head += note + statusSep
+	}
 	if cursorTruncated {
 		return head + m.cards[m.cursor].Title
 	}
 	if m.docMode() {
+		if m.cursor < len(m.cards) {
+			c := m.cards[m.cursor]
+			name := c.Title
+			if c.Kind != "" && !strings.HasPrefix(name, c.Kind+" ") {
+				name = c.Kind + " " + name // "H2 Install", but not "func func Total"
+			}
+			head += name + statusSep
+		}
 		return head + "j/k: card   PgUp/PgDn: scroll   v: outline   gg/G: first/last   {n}G: goto line   /: search   enter: edit   n: note   f/r: flag   u: revert   o/O: insert   b: buffers   ^s: save   t: theme   w: wrap   q: quit"
 	}
 	return head + "j/k: move   gg/G: first/last   PgUp/PgDn: page   v: document   {n}G: goto line   /: search   enter: edit   n: note   f/r: flag   u: revert   o/O: insert   b: buffers   ^s: save   t: theme   w: wrap   q: quit"
@@ -1918,7 +1959,7 @@ func (m *model) editView() tui.Node {
 
 	var highlights []widget.StyleSpan
 	if card.Kind != "" {
-		highlights = highlightsFor(filepath.Ext(m.path), body, theme)
+		highlights = highlightsFor(langExt(m.path, m.src), body, theme)
 	}
 	if m.activeSearch != "" {
 		if re, ok := searchRegexp(m.activeSearch); ok {
