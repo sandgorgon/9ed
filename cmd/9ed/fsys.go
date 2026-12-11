@@ -224,25 +224,41 @@ func (n *nsFS) rootFid(fresh bool) (*client.Fid, error) {
 	if sock == "" {
 		return nil, errNoNamespace
 	}
-	c, err := client.Dial("unix", sock)
+	// 9P2000.u, so the namespace's errors carry an errno and a failed
+	// walk says why it failed (see walkFailed). 9sh before v0.24.0
+	// speaks an older 9P2000.u that fails the attach; plain 9P2000
+	// works with every 9sh, so that is tried next, without errnos.
+	c, root, err := attachNS(sock, client.WithUnixExtensions())
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errNoNamespace, err)
+		c, root, err = attachNS(sock)
 	}
-	root, err := c.Attach("9ed", "")
 	if err != nil {
-		c.Close()
 		return nil, fmt.Errorf("%w: %v", errNoNamespace, err)
 	}
 	n.sock, n.c, n.root = sock, c, root
 	return root, nil
 }
 
+// attachNS dials the namespace socket and attaches to its root.
+func attachNS(sock string, opts ...client.Option) (*client.Client, *client.Fid, error) {
+	c, err := client.Dial("unix", sock, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	root, err := c.Attach("9ed", "")
+	if err != nil {
+		c.Close()
+		return nil, nil, err
+	}
+	return c, root, nil
+}
+
 // do runs fn against the namespace root. If fn fails and the
 // connection no longer answers either, the failure was the
 // connection's rather than the file's: do redials and retries once.
-// (The 9P client doesn't type its errors — a walk that stops partway
-// is a plain "not found" error — so asking the connection is the only
-// way to tell the two apart.)
+// An error from the server says what went wrong when it carries an
+// errno, but a dropped connection looks like any other failed call,
+// so asking the connection is still how the two are told apart.
 func (n *nsFS) do(fn func(root *client.Fid) error) error {
 	root, err := n.rootFid(false)
 	if err != nil {
@@ -267,10 +283,20 @@ func alive(root *client.Fid) bool {
 	return true
 }
 
-// walkFailed is a failed Walk's error: the name isn't there. (If the
-// connection failed instead, do finds that out and retries.)
+// walkFailed is a failed Walk's error. On a 9P2000.u connection the
+// error says why, for any name in the path (9p v0.12.2 finds out why a
+// walk stopped short): a name that isn't there matches fs.ErrNotExist,
+// and anything else (permission denied, say) is reported as itself, so
+// a file that can't be reached isn't taken for one that's gone. An error
+// with no errno (a server that speaks only plain 9P2000) is taken as
+// "not there", as before; if the connection failed instead, do finds
+// that out and retries.
 func walkFailed(path string, err error) error {
-	return fmt.Errorf("%s: %w (%v)", path, fs.ErrNotExist, err)
+	var errno syscall.Errno
+	if errors.Is(err, fs.ErrNotExist) || !errors.As(err, &errno) {
+		return fmt.Errorf("%s: %w (%v)", path, fs.ErrNotExist, err)
+	}
+	return fmt.Errorf("%s: %w", path, err)
 }
 
 func (n *nsFS) Stat(path string) (fileInfo, error) {

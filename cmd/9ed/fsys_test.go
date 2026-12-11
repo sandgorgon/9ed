@@ -247,3 +247,114 @@ func TestNamespaceSaveChangesOnlyTheName(t *testing.T) {
 		t.Errorf("renameStat = %+v; want every field but Name left alone", want)
 	}
 }
+
+// deniedFS refuses every walk to a name "secret" with EACCES, as a
+// server enforcing permissions does.
+type deniedFS struct{ server.FileSystem }
+
+func (d *deniedFS) Attach(ctx context.Context, uname, aname string) (server.File, error) {
+	f, err := d.FileSystem.Attach(ctx, uname, aname)
+	return wrapDenied(f, err)
+}
+
+func wrapDenied(f server.File, err error) (server.File, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &deniedFile{File: f}, nil
+}
+
+type deniedFile struct{ server.File }
+
+func (f *deniedFile) Walk(ctx context.Context, name string) (server.File, error) {
+	if name == "secret" {
+		return nil, &os.PathError{Op: "walk", Path: name, Err: syscall.EACCES}
+	}
+	return wrapDenied(f.File.Walk(ctx, name))
+}
+
+func (f *deniedFile) Clone(ctx context.Context) (server.File, error) {
+	c, ok := f.File.(server.Cloner)
+	if !ok {
+		return nil, errors.New("not a Cloner")
+	}
+	return wrapDenied(c.Clone(ctx))
+}
+
+// TestNamespaceKeepsErrno: over 9P2000.u, a namespace error carries its
+// errno. A file 9ed may not reach is reported as that, not as missing,
+// so a save doesn't think the file was deleted and a remove doesn't
+// pretend it succeeded; a missing file, at any depth, is still missing.
+func TestNamespaceKeepsErrno(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(parent, "local", "secret"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "local", "secret", "f"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dfs, err := dirfs.New(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveTestNamespace(t, &deniedFS{dfs})
+
+	for _, path := range []string{"/local/secret", "/local/secret/f"} {
+		_, err := namespace.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) || !errors.Is(err, syscall.EACCES) {
+			t.Errorf("Stat %s = %v; want EACCES, not missing", path, err)
+		}
+		if err := namespace.Remove(path); !errors.Is(err, syscall.EACCES) {
+			t.Errorf("Remove %s = %v; want EACCES", path, err)
+		}
+		if d := statDisk(location{path: path, ns: true}); d.known {
+			t.Errorf("statDisk %s = %+v; want unknown, not missing", path, d)
+		}
+	}
+	for _, path := range []string{"/nope", "/local/nope", "/local/a/b/c"} {
+		if _, err := namespace.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Stat %s = %v; want fs.ErrNotExist", path, err)
+		}
+		if err := namespace.Remove(path); err != nil {
+			t.Errorf("Remove %s = %v; want nil (already gone)", path, err)
+		}
+	}
+}
+
+// plainOnlyFS refuses every 9P2000.u attach, as 9sh before v0.24.0
+// effectively does: its 9P2000.u differs from this client's, and the
+// attach fails.
+type plainOnlyFS struct{ server.FileSystem }
+
+func (p *plainOnlyFS) Attach(ctx context.Context, uname, aname string) (server.File, error) {
+	if server.UnixFromContext(ctx) {
+		return nil, errors.New("9P2000.u attach refused")
+	}
+	return p.FileSystem.Attach(ctx, uname, aname)
+}
+
+// TestNamespaceFallsBackToPlain9P: a namespace that can't attach over
+// 9P2000.u is used over plain 9P2000 instead, without errnos.
+func TestNamespaceFallsBackToPlain9P(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(parent, "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dfs, err := dirfs.New(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveTestNamespace(t, &plainOnlyFS{dfs})
+
+	if err := namespace.WriteFile("/local/a.txt", []byte("plain\n")); err != nil {
+		t.Fatalf("WriteFile over plain 9P2000: %v", err)
+	}
+	if b, err := namespace.ReadFile("/local/a.txt"); err != nil || string(b) != "plain\n" {
+		t.Errorf("ReadFile = %q, %v", b, err)
+	}
+	for _, path := range []string{"/nope", "/local/nope"} {
+		if _, err := namespace.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("Stat %s = %v; want fs.ErrNotExist", path, err)
+		}
+	}
+}
