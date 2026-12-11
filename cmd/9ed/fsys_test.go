@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	p9 "github.com/sandgorgon/9p"
 	"github.com/sandgorgon/9p/examples/dirfs"
 	"github.com/sandgorgon/9p/server"
 )
@@ -27,6 +29,13 @@ func startTestNamespace(t *testing.T, parent string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	serveTestNamespace(t, fs)
+}
+
+// serveTestNamespace serves fs as the namespace for the duration of the
+// test.
+func serveTestNamespace(t *testing.T, fs server.FileSystem) {
+	t.Helper()
 	sock := filepath.Join(t.TempDir(), "9sh.sock")
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -159,5 +168,82 @@ func TestNamespaceRootIsNotAFile(t *testing.T) {
 	startTestNamespace(t, parent)
 	if err := namespace.WriteFile("/", []byte("x")); err == nil {
 		t.Error("WriteFile(\"/\") succeeded, want an error")
+	}
+}
+
+// wstatRecorder wraps a FileSystem and records every wstat sent to it.
+type wstatRecorder struct {
+	server.FileSystem
+	wstats chan p9.Stat
+}
+
+func (r *wstatRecorder) Attach(ctx context.Context, uname, aname string) (server.File, error) {
+	f, err := r.FileSystem.Attach(ctx, uname, aname)
+	return r.wrap(f, err)
+}
+
+func (r *wstatRecorder) wrap(f server.File, err error) (server.File, error) {
+	if err != nil {
+		return nil, err
+	}
+	return &recordedFile{File: f, r: r}, nil
+}
+
+type recordedFile struct {
+	server.File
+	r *wstatRecorder
+}
+
+func (f *recordedFile) WStat(ctx context.Context, st p9.Stat) error {
+	f.r.wstats <- st
+	return f.File.WStat(ctx, st)
+}
+
+func (f *recordedFile) Walk(ctx context.Context, name string) (server.File, error) {
+	return f.r.wrap(f.File.Walk(ctx, name))
+}
+
+func (f *recordedFile) Create(ctx context.Context, name string, perm, mode p9.Mode) (server.File, error) {
+	return f.r.wrap(f.File.Create(ctx, name, perm, mode))
+}
+
+func (f *recordedFile) Clone(ctx context.Context) (server.File, error) {
+	c, ok := f.File.(server.Cloner)
+	if !ok {
+		return nil, errors.New("not a Cloner")
+	}
+	return f.r.wrap(c.Clone(ctx))
+}
+
+// TestNamespaceSaveChangesOnlyTheName: the rename that puts a saved
+// file in place sends 9P's "don't touch" value in every field but the
+// name. A zero there is a real value: a zero Mtime makes the server
+// date the saved file 1970-01-01.
+func TestNamespaceSaveChangesOnlyTheName(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(parent, "local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fs, err := dirfs.New(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &wstatRecorder{FileSystem: fs, wstats: make(chan p9.Stat, 16)}
+	serveTestNamespace(t, rec)
+
+	if err := namespace.WriteFile("/local/a.txt", []byte("a\n")); err != nil {
+		t.Fatal(err)
+	}
+	close(rec.wstats)
+	var got []p9.Stat
+	for st := range rec.wstats {
+		got = append(got, st)
+	}
+	want := renameStat("a.txt")
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("wstats sent = %+v; want one, %+v", got, want)
+	}
+	if want.Mtime != ^uint32(0) || want.Atime != ^uint32(0) || want.Qid.Path != ^uint64(0) || want.Uid != "" {
+		t.Errorf("renameStat = %+v; want every field but Name left alone", want)
 	}
 }
