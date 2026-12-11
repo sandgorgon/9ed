@@ -3,8 +3,8 @@ module github.com/sandgorgon/9ed
 go 1.26.5
 
 require (
-	github.com/sandgorgon/9p v0.12.2
-	github.com/sandgorgon/tui v0.19.0
+	github.com/sandgorgon/9p v0.12.3
+	github.com/sandgorgon/tui v0.19.1
 )
 
-require github.com/sandgorgon/9sh v0.22.1
+require github.com/sandgorgon/9sh v0.25.0
