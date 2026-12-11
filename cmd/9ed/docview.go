@@ -1,8 +1,13 @@
 // Nav mode's document view: every card shown in full, one after
-// another, each under a one-line header — reading the file the way it's
-// written, rather than the outline's one row per card (navView's List,
-// still a 'v' away). Navigation stays card-granular: j/k move to the
-// previous/next card and snap its header to the top of the screen.
+// another — reading the file the way it's written, rather than the
+// outline's one row per card (navView's List, still a 'v' away). There
+// are no header rows: a bracket right of the line numbers shows where
+// each card starts and ends (┌ │ └, ╶ for one line), heavy (┏ ┃ ┗) on
+// the current card, which alone gets a background; the bracket's color
+// says whether the card has unsaved changes; and the card's kind and
+// badges sit, dimmed, at the right of its first line. The status line
+// names the current card. Navigation stays card-granular: j/k move to
+// the previous/next card and snap its first line to the top.
 // PgUp/PgDn and the mouse wheel scroll freely instead, which is how a
 // card taller than the screen gets read; after a scroll the current
 // card becomes whichever one owns the top row, so Enter always edits
@@ -17,7 +22,6 @@ package main
 import (
 	"bytes"
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -27,6 +31,7 @@ import (
 	"github.com/sandgorgon/tui/cell"
 	"github.com/sandgorgon/tui/input"
 	"github.com/sandgorgon/tui/layout"
+	"github.com/sandgorgon/tui/style"
 	"github.com/sandgorgon/tui/tui"
 	"github.com/sandgorgon/tui/widget"
 )
@@ -35,33 +40,43 @@ import (
 // document view.
 const docWheelStep = 3
 
-// docRow is one screen row of the document view: a card's header, or
-// one (wrapped) segment of one line of its body.
+// docRow is one screen row of the document view: one (wrapped) segment
+// of one line of a card's body. A card with an empty body still gets
+// one (empty) row, so it can be seen and chosen.
 type docRow struct {
-	card   int
-	header bool
-	line   int  // body rows: 0-based line within the card's body
-	start  int  // body rows: rune offset into the body where the row begins
-	end    int  // body rows: rune offset where it ends, before any '\n'
-	cont   bool // a wrapped line's continuation row: blank gutter
+	card  int
+	line  int  // body rows: 0-based line within the card's body
+	start int  // body rows: rune offset into the body where the row begins
+	end   int  // body rows: rune offset where it ends, before any '\n'
+	cont  bool // a wrapped line's continuation row: blank gutter
 }
 
-// docLayout is the whole document laid out as rows. headers[i] is the
-// row of card i's header; firstLines[i] its first file line number
-// (for the gutter, matching Edit mode's).
+// docLayout is the whole document laid out as rows. starts[i] is the
+// row of card i's first line, and ends[i] one past its last; marks[i]
+// one past the last row its bracket marks, which leaves out blank lines
+// at the card's end, so cards are set apart by unbracketed blank rows;
+// firstLines[i] is its first file line number (for the gutter, matching
+// Edit mode's).
 type docLayout struct {
 	rows       []docRow
-	headers    []int
+	starts     []int
+	ends       []int
+	marks      []int
 	firstLines []int
 	gutterW    int
 }
+
+// docBracketW is the bracket's width: its glyph and a space.
+const docBracketW = 2
 
 // docLayout lays out every card at the current width. With soft wrap
 // off, or the width unknown (0, as in tests), each body line is one
 // row, cut at the right edge when painted.
 func (m *model) docLayout() docLayout {
 	l := docLayout{
-		headers:    make([]int, len(m.cards)),
+		starts:     make([]int, len(m.cards)),
+		ends:       make([]int, len(m.cards)),
+		marks:      make([]int, len(m.cards)),
 		firstLines: make([]int, len(m.cards)),
 	}
 	bodies := make([]string, len(m.cards))
@@ -81,12 +96,15 @@ func (m *model) docLayout() docLayout {
 
 	textW := 0 // 0: don't wrap
 	if m.softWrap && m.width > 0 {
-		textW = max(m.width-l.gutterW, 1)
+		textW = max(m.width-l.gutterW-docBracketW, 1)
 	}
 	for i, body := range bodies {
-		l.headers[i] = len(l.rows)
-		l.rows = append(l.rows, docRow{card: i, header: true})
+		l.starts[i] = len(l.rows)
+		if body == "" {
+			l.rows = append(l.rows, docRow{card: i})
+		}
 		off := 0
+		l.marks[i] = len(l.rows) + 1
 		for n, text := range bodyLines(body) {
 			segs := [][2]int{{0, utf8.RuneCountInString(text)}}
 			if textW > 0 {
@@ -95,8 +113,12 @@ func (m *model) docLayout() docLayout {
 			for k, s := range segs {
 				l.rows = append(l.rows, docRow{card: i, line: n, start: off + s[0], end: off + s[1], cont: k > 0})
 			}
+			if strings.TrimSpace(text) != "" {
+				l.marks[i] = len(l.rows)
+			}
 			off += utf8.RuneCountInString(text) + 1 // + the '\n'
 		}
+		l.ends[i] = len(l.rows)
 	}
 	return l
 }
@@ -174,10 +196,10 @@ func (m *model) clampDocTop(l docLayout, top int) int {
 
 // docTopFor is the first row to show: the stored scroll position, or —
 // when the cursor has moved since docTop was last synced (j/k, gg/G, a
-// search, a goto) — the cursor card's header.
+// search, a goto) — the cursor card's first row.
 func (m *model) docTopFor(l docLayout) int {
-	if m.cursor != m.docCursor && m.cursor < len(l.headers) {
-		return m.clampDocTop(l, l.headers[m.cursor])
+	if m.cursor != m.docCursor && m.cursor < len(l.starts) {
+		return m.clampDocTop(l, l.starts[m.cursor])
 	}
 	return m.clampDocTop(l, m.docTop)
 }
@@ -216,17 +238,17 @@ func (m *model) docPage() int {
 }
 
 // docUp is k in the document view: back to the top of the current
-// card when its header has scrolled off, otherwise to the previous
+// card when its first line has scrolled off, otherwise to the previous
 // card. It reports whether it handled the key itself.
 func (m *model) docUp() bool {
 	if len(m.cards) == 0 {
 		return false
 	}
 	l := m.docLayout()
-	if m.docTopFor(l) <= l.headers[m.cursor] {
+	if m.docTopFor(l) <= l.starts[m.cursor] {
 		return false
 	}
-	m.docTop = m.clampDocTop(l, l.headers[m.cursor])
+	m.docTop = m.clampDocTop(l, l.starts[m.cursor])
 	m.docCursor = m.cursor
 	return true
 }
@@ -263,7 +285,7 @@ func (m *model) docView() tui.Node {
 		end = min(end, top+h)
 	}
 
-	ext := filepath.Ext(m.path)
+	ext := langExt(m.path, m.src)
 	var search *regexp.Regexp
 	if m.activeSearch != "" {
 		search, _ = searchRegexp(m.activeSearch)
@@ -275,28 +297,10 @@ func (m *model) docView() tui.Node {
 		spans []widget.StyleSpan
 	}
 	texts := map[int]cardText{}
-	cursorTruncated := false
 
 	rows := make([]docPaintRow, 0, end-top)
-	if len(l.rows) > 0 && !l.rows[top].header {
-		// Scrolled into the middle of a card: keep its header pinned
-		// to the first row, so which card is current stays visible.
-		row, truncated := m.docHeader(l.rows[top].card)
-		cursorTruncated = truncated && l.rows[top].card == m.cursor
-		rows = append(rows, row)
-		if m.docViewH() > 0 {
-			end = min(end, top+m.docViewH()-1)
-		}
-	}
-	for _, r := range l.rows[top:end] {
-		if r.header {
-			row, truncated := m.docHeader(r.card)
-			if r.card == m.cursor {
-				cursorTruncated = truncated
-			}
-			rows = append(rows, row)
-			continue
-		}
+	for k := top; k < end; k++ {
+		r := l.rows[k]
 		t, ok := texts[r.card]
 		if !ok {
 			body := m.cardBody(r.card)
@@ -309,62 +313,159 @@ func (m *model) docView() tui.Node {
 			t.runes = []rune(body)
 			texts[r.card] = t
 		}
-		rows = append(rows, m.docBodyRow(l, r, t.runes, t.spans))
+		rows = append(rows, m.docBodyRow(l, k, t.runes, t.spans))
 	}
 
 	doc := tui.Component("doc", docProps{rows: rows, onEvent: m.docEvent}, func() tui.Widget {
 		return &docWidget{}
 	})
-	help := m.statusBarNode(m.statusLine(m.navStatusText(cursorTruncated)), m.helpStyle())
+	help := m.statusBarNode(m.statusLine(m.navStatusText(false)), m.helpStyle())
 	return tui.Box(layout.Vertical,
 		tui.Child(layout.Fill(1), doc),
 		tui.Child(layout.Length(1), help),
 	)
 }
 
-// docHeader is card i's header row: the outline's own row text (dirty
-// mark, kind, title, badges), bold, in the outline's badge tint, and in
-// reverse video with a "> " marker for the current card.
-func (m *model) docHeader(i int) (docPaintRow, bool) {
-	c := m.cards[i]
-	mark := " "
-	if m.isDirty(i) {
-		mark = dirtyGlyph
+// docBracket is the bracket glyph for row of card i: ┌ │ └ down a card,
+// ╶ for a one-row card, and the heavy ┏ ┃ ┗ ╺ for the current one; a
+// space on the blank lines that end a card (see docLayout's marks).
+func docBracket(l docLayout, row, i int, current bool) string {
+	if row >= l.marks[i] {
+		return " "
 	}
-	text, truncated := fitNavRow(fmt.Sprintf("%s %-9s ", mark, c.Kind), c.Title, m.cardBadges(i), m.width-navListChrome)
-	st := m.cardBadgeStyle(i)
-	st.Attr |= cell.AttrBold
-	marker := "  "
-	if i == m.cursor {
-		st.Attr |= cell.AttrReverse
-		marker = "> "
+	first, last := row == l.starts[i], row == l.marks[i]-1
+	glyphs := [4]string{"╶", "┌", "│", "└"}
+	if current {
+		glyphs = [4]string{"╺", "┏", "┃", "┗"}
 	}
-	return docPaintRow{card: i, fill: &st, runs: []docRun{{marker + text, st}}}, truncated
+	switch {
+	case first && last:
+		return glyphs[0]
+	case first:
+		return glyphs[1]
+	case last:
+		return glyphs[3]
+	}
+	return glyphs[2]
 }
 
-// docBodyRow is one body row: the file line number (blank on a wrapped
-// line's continuation rows) in Edit mode's gutter style, then the text
-// with its highlight spans.
-func (m *model) docBodyRow(l docLayout, r docRow, body []rune, spans []widget.StyleSpan) docPaintRow {
+// docBracketStyle colors card i's bracket by whether it has unsaved
+// changes: the theme's primary color, bold, if so; a gray if not — the
+// quiet border color, or for the current card the stronger muted one,
+// bold, so its heavy bracket stands out from its background too. The ●
+// among its hints says "changed" without color.
+func (m *model) docBracketStyle(i int, bg cell.Style) cell.Style {
+	st := bg
+	switch {
+	case m.isDirty(i):
+		st.Fg = m.theme.Primary
+		st.Attr |= cell.AttrBold
+	case i == m.cursor:
+		st.Fg = m.theme.Muted
+		st.Attr |= cell.AttrBold
+	default:
+		st.Fg = m.theme.Border
+	}
+	return st
+}
+
+// currentCardBg is the background of the current card's rows, the only
+// card with one: a slight lift from the terminal's own background, in
+// the direction the theme's appearance says that background goes.
+func currentCardBg(theme style.Theme) cell.Color {
+	if theme.Appearance == style.Light {
+		return cell.RGBColor(232, 234, 238)
+	}
+	return cell.RGBColor(44, 49, 58)
+}
+
+// docHints are the runs right-aligned on card i's first row: the
+// unsaved mark, the kind, dimmed, then each badge in its own color.
+// short leaves out the kind, for a row with too little room for it.
+func (m *model) docHints(i int, bg cell.Style, short bool) []docRun {
+	c := m.cards[i]
+	with := func(fg cell.Color) cell.Style {
+		st := bg
+		st.Fg = fg
+		return st
+	}
+	var runs []docRun
+	add := func(text string, st cell.Style) {
+		if len(runs) > 0 {
+			runs = append(runs, docRun{"  ", bg})
+		}
+		runs = append(runs, docRun{text, st})
+	}
+	if m.isDirty(i) {
+		add(dirtyGlyph, with(m.theme.Primary))
+	}
+	if !short && c.Kind != "" {
+		add(c.Kind, with(m.theme.Muted))
+	}
+	kind, title := m.noteKind(i), c.Title
+	if m.notesFile.HasFlag(kind, title, flagTodo) {
+		add(todoGlyph, with(m.theme.Accent))
+	}
+	if m.notesFile.HasFlag(kind, title, flagNeedsReview) {
+		add(needsReviewGlyph, with(m.theme.Warning))
+	}
+	if body, ok := m.notesFile.Get(kind, title); ok && body != "" {
+		add(noteGlyph, with(m.theme.Secondary))
+	}
+	if i < len(m.refs) && len(m.refs[i]) > 0 {
+		add(fmt.Sprintf("%s %d", refGlyph, len(m.refs[i])), with(m.theme.Info))
+	}
+	return runs
+}
+
+// runsWidth is how many columns runs take.
+func runsWidth(runs []docRun) int {
+	w := 0
+	for _, r := range runs {
+		w += displayWidth(r.text)
+	}
+	return w
+}
+
+// docBodyRow is screen row k of the layout: the file line number (blank
+// on a wrapped line's continuation rows) in Edit mode's gutter style,
+// the card's bracket, then the text with its highlight spans — and, on
+// a card's first row, its hints at the right edge, when they fit beside
+// the text (without the kind, if only that fits; the status line names
+// the current card in full).
+func (m *model) docBodyRow(l docLayout, k int, body []rune, spans []widget.StyleSpan) docPaintRow {
+	r := l.rows[k]
 	gutter := strings.Repeat(" ", l.gutterW)
 	if !r.cont {
 		n := strconv.Itoa(l.firstLines[r.card] + r.line)
 		gutter = strings.Repeat(" ", l.gutterW-1-len(n)) + n + " "
 	}
-	runs := []docRun{{gutter, m.theme.ChromeText()}}
+	current := r.card == m.cursor
+	bg := m.theme.Text()
+	var fill *cell.Style
+	if current {
+		bg.Bg = currentCardBg(m.theme)
+		fill = &bg
+	}
+	runs := []docRun{
+		{gutter, m.theme.ChromeText()},
+		{docBracket(l, k, r.card, current) + " ", m.docBracketStyle(r.card, bg)},
+	}
 
-	base := m.theme.Text()
 	si := sort.Search(len(spans), func(i int) bool { return spans[i].End > r.start })
 	var cur strings.Builder
-	curStyle := base
+	curStyle := bg
 	col := 0 // tab stops count from the row's first text column
 	for idx := r.start; idx < r.end && idx < len(body); idx++ {
 		for si < len(spans) && idx >= spans[si].End {
 			si++
 		}
-		st := base
+		st := bg
 		if si < len(spans) && idx >= spans[si].Start {
 			st = spans[si].Style
+			if current && st.Bg == m.theme.Background {
+				st.Bg = bg.Bg // a highlight keeps the card's background
+			}
 		}
 		if st != curStyle && cur.Len() > 0 {
 			runs = append(runs, docRun{cur.String(), curStyle})
@@ -382,7 +483,33 @@ func (m *model) docBodyRow(l docLayout, r docRow, body []rune, spans []widget.St
 	if cur.Len() > 0 {
 		runs = append(runs, docRun{cur.String(), curStyle})
 	}
-	return docPaintRow{card: r.card, runs: runs}
+	if k == l.starts[r.card] {
+		runs = append(runs, m.docHintRuns(l, r.card, col, bg)...)
+	}
+	return docPaintRow{card: r.card, fill: fill, runs: runs}
+}
+
+// docHintRuns places card i's hints after a first row whose text takes
+// col columns: right-aligned when the width is known, two spaces after
+// the text otherwise (as in tests), and left out when even the short
+// form doesn't fit.
+func (m *model) docHintRuns(l docLayout, i, col int, bg cell.Style) []docRun {
+	hints := m.docHints(i, bg, false)
+	if m.width <= 0 {
+		if len(hints) == 0 {
+			return nil
+		}
+		return append([]docRun{{"  ", bg}}, hints...)
+	}
+	room := m.width - l.gutterW - docBracketW - col - 2 // 2: a gap after the text
+	if runsWidth(hints) > room {
+		hints = m.docHints(i, bg, true)
+	}
+	w := runsWidth(hints)
+	if len(hints) == 0 || w > room {
+		return nil
+	}
+	return append([]docRun{{strings.Repeat(" ", room-w+2), bg}}, hints...)
 }
 
 // docRun is a stretch of one row's text in one style.
@@ -392,7 +519,7 @@ type docRun struct {
 }
 
 // docPaintRow is one fully styled row, ready to paint. fill, if set,
-// paints the whole row's width first (a header's background).
+// paints the whole row's width first (the current card's background).
 type docPaintRow struct {
 	card int
 	fill *cell.Style

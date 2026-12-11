@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.18.4 - 2026-12-11
+
+- **Nav mode's document view has no header rows.** Each card is marked
+  by a bracket beside the line numbers (`┌ │ └`, `╶` for one line), so
+  the file reads as itself, with one more line of code on screen per
+  card. The current card's bracket is heavy (`┏ ┃ ┗`) and it alone has
+  a shaded background. A bracket turns blue when its card has unsaved
+  changes, with a `●` at the right of its first line, which also shows
+  the card's kind and badges, each in its own color. Blank lines that
+  end a card are left unbracketed, setting cards apart. The status line
+  names the current card. The outline (`v`) is unchanged.
+- **Shell files without `.sh` are recognized.** By name (`.bashrc`,
+  `.bash_profile`, `.profile`, `/etc/profile`, ...) or by a `#!` line
+  naming `sh`, `bash`, `dash`, `ksh`, `mksh` or `ash`, directly or
+  through `env`; they used to open as one plain card. A
+  `#!/usr/bin/env 9sh` script opens as kyu.
+- **Shell: top-level code after a function is its own card.** A
+  function's card ends at its closing `}` (and the blank lines after
+  it); the code that follows, often the script's main part, is a
+  `top-level` card instead of the end of the last function.
+- **Shell: heredocs are text.** A line inside a heredoc is never taken
+  for a function or its closing brace, and its text is colored as one
+  string, so an apostrophe in it no longer starts a quote.
+- **Shell: `#` mid-word isn't a comment.** In `url=http://x/page#top`,
+  `#top` used to be colored as one.
+- **A kyu file that doesn't parse says why.** It is still one card, and
+  the status line now shows the parse error, as 9sh would report it:
+  `kyu: line 2: echo is a function: write echo("hi") (shown as one
+  card)`.
+- Requires 9sh v0.26.0.
+
 ## 0.18.3 - 2026-12-11
 
 - Requires 9sh v0.25.0, 9p v0.12.3 and tui v0.19.1. kyu files with

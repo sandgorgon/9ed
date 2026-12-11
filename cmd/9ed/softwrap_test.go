@@ -13,12 +13,12 @@ import (
 
 func TestSoftWrapDefault(t *testing.T) {
 	for _, path := range []string{"a.md", "a.markdown", "a.txt", "README"} {
-		if !softWrapDefault(segmenterFor(path)) {
+		if !softWrapDefault(segmenterFor(path, nil)) {
 			t.Errorf("%s: want soft wrap on by default (prose)", path)
 		}
 	}
 	for _, path := range []string{"a.go", "a.sh", "a.c", "a.hs", "a.kyu"} {
-		if softWrapDefault(segmenterFor(path)) {
+		if softWrapDefault(segmenterFor(path, nil)) {
 			t.Errorf("%s: want soft wrap off by default (code)", path)
 		}
 	}

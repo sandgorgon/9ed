@@ -54,6 +54,8 @@ func TestNavViewFitsRowsToWidth(t *testing.T) {
 	m := navRowTestModel(w)
 
 	t.Run("a long title is shortened and its badge stays visible", func(t *testing.T) {
+		m.outline = true // the document view has no title rows
+		defer func() { m.outline = false }()
 		app := tui.NewApp(m, w, 10)
 		screen := app.Buffer().String()
 		if !strings.Contains(screen, "…  "+todoGlyph) {

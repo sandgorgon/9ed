@@ -31,6 +31,18 @@ import (
 // was filed against and resolved.
 type KyuSegmenter struct{}
 
+// KyuError is why src doesn't parse as kyu — its first parse error, as
+// 9sh would report it ("line 3: ...") — or nil if it does. Segment shows
+// a file that doesn't parse as one card; this says why.
+func KyuError(src []byte) error {
+	p := parser.New(string(src))
+	p.ParseProgram()
+	if errs := p.Errors(); len(errs) > 0 {
+		return errs[0]
+	}
+	return nil
+}
+
 func (KyuSegmenter) Segment(src []byte) []Card {
 	if len(src) == 0 {
 		return nil

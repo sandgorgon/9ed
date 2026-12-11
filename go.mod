@@ -7,4 +7,4 @@ require (
 	github.com/sandgorgon/tui v0.19.1
 )
 
-require github.com/sandgorgon/9sh v0.25.0
+require github.com/sandgorgon/9sh v0.26.0

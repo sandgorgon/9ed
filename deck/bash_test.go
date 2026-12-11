@@ -2,6 +2,7 @@ package deck
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -86,4 +87,58 @@ func TestBashSegmenterGolden(t *testing.T) {
 	cards := BashSegmenter{}.Segment(src)
 	assertCoverage(t, src, cards)
 	golden(t, "bash_sample", cards)
+}
+
+func TestBashSegmenterTopLevelAndHeredocs(t *testing.T) {
+	src := "#!/usr/bin/env bash\nset -e\n\n" +
+		"usage() {\n  cat <<USAGE\nhelp() {\n}\nDon't forget: it's destructive.\nUSAGE\n}\n\n" +
+		"log() { printf '%s\\n' \"$*\" >&2; }\n" +
+		"main() {\n  run <<-'EOF'\n\tbuild() {\n\tEOF\n  echo $(( 1 << 2 ))\n}\n\n" +
+		"case \"$1\" in\n  -n) DRY=1 ;;\nesac\nmain \"$@\"\n"
+	cards := BashSegmenter{}.Segment([]byte(src))
+	assertCoverage(t, []byte(src), cards)
+	var got []string
+	for _, c := range cards {
+		got = append(got, c.Kind+" "+c.Title)
+	}
+	want := []string{
+		"preamble #!/usr/bin/env bash",
+		"func usage() {", // help() { inside the heredoc isn't a function
+		"func log() { printf '%s\\n' \"$*\" >&2; }",
+		"func main() {", // nor build() { inside a <<- heredoc
+		"top-level case \"$1\" in",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("cards:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	// usage's card ends after its } and the blank line, not in the
+	// heredoc's own } line.
+	if body := src[cards[1].Span[0]:cards[1].Span[1]]; !strings.HasSuffix(body, "USAGE\n}\n\n") {
+		t.Errorf("usage card = %q", body)
+	}
+}
+
+func TestBashHeredocs(t *testing.T) {
+	cases := []struct {
+		src  string
+		want []string
+	}{
+		{"cat <<EOF\na\nEOF\nx\n", []string{"a\nEOF\n"}},
+		{"cat <<'EOF'\n$a\nEOF\n", []string{"$a\nEOF\n"}},
+		{"cat <<\"E O\"\na\nE O\n", []string{"a\nE O\n"}},
+		{"cat <<-EOF\n\ta\n\tEOF\nx\n", []string{"\ta\n\tEOF\n"}},
+		{"cat <<A <<B\n1\nA\n2\nB\n", []string{"1\nA\n", "2\nB\n"}},
+		{"cat <<<\"word\"\nx\n", nil},    // a here-string
+		{"echo $(( 1 << 2 ))\nx\n", nil}, // a shift
+		{"cat <<EOF\nnever ends\n", []string{"never ends\n"}},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, h := range BashHeredocs([]byte(c.src)) {
+			got = append(got, c.src[h[0]:h[1]])
+		}
+		if strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("BashHeredocs(%q) = %q, want %q", c.src, got, c.want)
+		}
+	}
 }

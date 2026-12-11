@@ -24,7 +24,7 @@ func FuzzSaveRoundTrip(f *testing.F) {
 	f.Add([]byte(""))
 	f.Fuzz(func(t *testing.T, src []byte) {
 		for _, ext := range segmenterExts {
-			seg := segmenterFor("f" + ext)
+			seg := segmenterFor("f"+ext, nil)
 			m := newModel("f"+ext, src, seg, seg.Segment(src), nil, nil)
 			if got := m.reassemble(); !bytes.Equal(got, src) {
 				t.Fatalf("%s: unedited save wrote %q, want %q", ext, got, src)

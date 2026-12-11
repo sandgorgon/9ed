@@ -55,12 +55,12 @@ go install github.com/sandgorgon/9ed/cmd/9ed@latest
 Or download a binary from the
 [Releases page](https://github.com/sandgorgon/9ed/releases). Each
 release has archives for Linux and macOS on amd64 and arm64, each with
-a `.sha256` checksum. For example, for v0.18.2 on 64-bit Linux:
+a `.sha256` checksum. For example, for v0.18.4 on 64-bit Linux:
 
 ```
-curl -LO https://github.com/sandgorgon/9ed/releases/download/v0.18.2/9ed_v0.18.2_linux_amd64.tar.gz
-tar xzf 9ed_v0.18.2_linux_amd64.tar.gz
-mv 9ed_v0.18.2_linux_amd64/9ed ~/.local/bin/   # or anywhere on your PATH
+curl -LO https://github.com/sandgorgon/9ed/releases/download/v0.18.4/9ed_v0.18.4_linux_amd64.tar.gz
+tar xzf 9ed_v0.18.4_linux_amd64.tar.gz
+mv 9ed_v0.18.4_linux_amd64/9ed ~/.local/bin/   # or anywhere on your PATH
 ```
 
 Or build from source:
@@ -78,9 +78,19 @@ Open any file:
 9ed main.go
 ```
 
-You start in **Nav mode**, which shows the file card by card: each
-card's text under a one-line header with its kind (`func`, `H2`,
-`class`, ...) and title.
+You start in **Nav mode**, which shows the whole file, card after card:
+
+![9ed's Nav mode: three Go cards, each marked by a bracket beside the line numbers; the current one, Total, is shaded, and Receipt's bracket is blue for unsaved changes](docs/images/nav-mode.png)
+
+- A **bracket** beside the line numbers shows where each card starts
+  and ends. The current card's is heavy (`┏ ┃ ┗`), and it's the one
+  card with a shaded background.
+- The bracket turns **blue** when the card has unsaved changes, and a
+  `●` appears at the right of its first line.
+- That line also ends with the card's kind (`func`, `H2`, `class`, ...)
+  and its badges: `⚑` to do, `⚠` needs review, `✎` a note, `↩ N`
+  mentions (see [Notes and flags](#notes-and-flags)).
+- The status line names the current card.
 
 - `j`/`k` (or the arrow keys) move to the next or previous card.
   `PgUp`/`PgDn` and the mouse wheel scroll, for reading a card taller
@@ -175,7 +185,12 @@ is marked `●` in Nav.
 
 ## Supported languages
 
-9ed picks how to split a file by its extension:
+9ed picks how to split a file by its extension. A file without one it
+knows is recognized by name or by its `#!` line: `.bashrc`,
+`.bash_profile`, `.bash_login`, `.bash_logout`, `.bash_aliases`,
+`.profile`, `/etc/profile` and `/etc/bash.bashrc` are shell, and so is
+a script starting `#!/bin/sh`, `#!/usr/bin/env bash` (or `dash`, `ksh`,
+`mksh`, `ash`); a `#!/usr/bin/env 9sh` script is kyu.
 
 | Language | Extensions | One card per |
 |---|---|---|
@@ -185,7 +200,7 @@ is marked `●` in Nav.
 | Rust | `.rs` | `fn`, `struct`, `enum`, `trait`, `impl`, `mod`, `macro_rules!`, ...; `use` lines are grouped |
 | JavaScript / TypeScript | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.mts`, `.cts`, `.tsx` | function, class, interface, type, enum, `const`/`let`/`var`; imports are grouped |
 | C / C++ | `.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hh`, `.hpp`, `.hxx` | function, struct/class, declaration, run of `#` directives |
-| Bash | `.sh`, `.bash` | function |
+| Bash | `.sh`, `.bash`, and by name or `#!` (above) | function; top-level code after a function is a card of its own (`top-level`) |
 | Haskell | `.hs` | top-level declaration or function |
 | YAML | `.yaml`, `.yml` | top-level key or list item |
 | TOML | `.toml` | `[table]` and `[[array]]` |
@@ -196,12 +211,19 @@ Comments, decorators and attributes directly above a declaration belong
 to its card. Whatever comes before the first card (a license header, a
 module docstring) is a card of its own, the **preamble**.
 
-Go and kyu are split with a real parser. The others use rules based on
-what starts at the left margin — reliable for normally formatted code,
-but unusual layouts (a minified JavaScript file, everything wrapped in
-one function) may come out as one big card.
+Go and kyu are split with a real parser. A kyu file that doesn't parse
+is one card, and the status line says why, as 9sh would:
+`kyu: line 2: echo is a function: write echo("hi") (shown as one card)`.
+The others use rules based on what starts at the left margin — reliable
+for normally formatted code, but unusual layouts (a minified JavaScript
+file, everything wrapped in one function) may come out as one big card.
+For shell, a heredoc's text is skipped, so a `help() {` line in a
+usage message isn't taken for a function.
 
-Every language gets syntax highlighting in Edit mode.
+Every language gets syntax highlighting, in Nav mode and Edit mode. In
+shell, a heredoc's text is colored as one string, and `#` starts a
+comment only at the start of a word, as in the shell (so a URL's
+`#fragment` isn't one).
 
 ## Notes and flags
 
@@ -212,8 +234,9 @@ You can attach to any card:
 - **Two flags** — `f` toggles **to do** (`⚑`) and `r` toggles **needs
   review** (`⚠`).
 
-Cards with a note show `✎`, and a flagged or annotated card is tinted
-so it stands out. 9ed also shows **`↩ N`** on a card when N other cards
+Cards with a note show `✎`. In the document view each badge has its
+own color, at the right of the card's first line; in the outline (`v`)
+a flagged or annotated card's whole row is tinted so it stands out. 9ed also shows **`↩ N`** on a card when N other cards
 mention its name (see [Links and mentions](#links-and-mentions)).
 
 Notes and flags are saved next to the file, in `<file>.9an` — for

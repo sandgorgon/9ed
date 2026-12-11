@@ -5,8 +5,11 @@ import (
 	"go/token"
 	"regexp"
 	"slices"
+	"sort"
+	"strings"
 	"unicode/utf8"
 
+	"github.com/sandgorgon/9ed/deck"
 	"github.com/sandgorgon/9sh/kyu/lexer"
 	ktoken "github.com/sandgorgon/9sh/kyu/token"
 	"github.com/sandgorgon/tui/cell"
@@ -34,7 +37,7 @@ func highlightsFor(ext string, body string, theme style.Theme) []widget.StyleSpa
 	case ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx":
 		return regexHighlights(body, theme, cLangRe, regexGroupStyle)
 	case ".sh", ".bash":
-		return regexHighlights(body, theme, bashLangRe, regexGroupStyle)
+		return bashHighlights(body, theme)
 	case ".hs":
 		return regexHighlights(body, theme, haskellLangRe, regexGroupStyle)
 	case ".md", ".markdown":
@@ -92,14 +95,57 @@ var cLangRe = regexp.MustCompile(
 // in the keyword list below; the existing keyword list's own local/
 // export/declare/... (arguably builtins themselves) are left alone
 // rather than reclassified, to keep this change additive only.
+//
+// word comes first and is left unstyled: a word with a '#' inside it
+// (a URL's #fragment, foo#bar) is one word to the shell, whose comments
+// start only at the beginning of a word, so it mustn't be read as the
+// start of one. It can't begin at a '$', leaving $# and ${#x} to
+// variable.
 var bashLangRe = regexp.MustCompile(
-	`(?P<comment>#[^\n]*)` +
+	`(?P<word>[^\s#'"$;&|()<>]+#[^\s;&|()<>]*)` +
+		`|(?P<comment>#[^\n]*)` +
 		`|(?P<string>"(?:\\.|[^"\\])*"|'[^']*')` +
 		`|(?P<variable>\$\{[^}\n]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!_-])` +
 		`|(?P<number>\b\d+\b)` +
 		`|(?P<builtin>\b(?:echo|printf|read|cd|pwd|pushd|popd|dirs|test|let|set|shopt|alias|unalias|type|command|kill|wait|jobs|fg|bg|ulimit|umask|getopts)\b)` +
 		`|(?P<keyword>\b(?:if|then|elif|else|fi|for|while|until|do|done|case|esac|function|in|select|time|coproc|return|break|continue|local|export|readonly|declare|typeset|unset|shift|exit|trap|eval|exec|source)\b)`,
 )
+
+// bashHighlights is regexHighlights with bashLangRe, except that a
+// heredoc's body (see deck.BashHeredocs) is text, not code: it's colored
+// as one string, and hidden from the regex, so an apostrophe in it
+// ("don't") doesn't start a quote and a word in it isn't a keyword.
+func bashHighlights(body string, theme style.Theme) []widget.StyleSpan {
+	heredocs := deck.BashHeredocs([]byte(body))
+	if len(heredocs) == 0 {
+		return regexHighlights(body, theme, bashLangRe, regexGroupStyle)
+	}
+	// Mask each heredoc rune with one space (keeping newlines), so the
+	// masked text has the same runes at the same positions.
+	var masked strings.Builder
+	at := 0
+	for _, h := range heredocs {
+		masked.WriteString(body[at:h[0]])
+		for _, r := range body[h[0]:h[1]] {
+			if r == '\n' {
+				masked.WriteByte('\n')
+			} else {
+				masked.WriteByte(' ')
+			}
+		}
+		at = h[1]
+	}
+	masked.WriteString(body[at:])
+	spans := regexHighlights(masked.String(), theme, bashLangRe, regexGroupStyle)
+
+	str, _ := regexGroupStyle("string", theme)
+	byteToRune := byteToRuneOffsets(body)
+	for _, h := range heredocs {
+		spans = append(spans, widget.StyleSpan{Start: byteToRune[h[0]], End: byteToRune[h[1]], Style: str})
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].Start < spans[j].Start })
+	return spans
+}
 
 // haskellLangRe tokenizes Haskell well enough for coloring, the same
 // "good enough heuristic" tolerance cLangRe/bashLangRe already accept
