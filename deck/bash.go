@@ -11,13 +11,20 @@ import (
 // non-blank line, both common styles) — unindented (column 0) so a
 // nested function inside another function's body isn't mistaken for a
 // top-level one, plus a leading "preamble" card for the shebang line,
-// top-level statements, and anything else before the first function. If
-// the source has no top-level function definitions at all, it becomes
-// one "preamble" card covering the whole file, the same fallback shape
-// as MarkdownSegmenter/GoSegmenter. This is a "good enough" structural
-// heuristic, not a real shell grammar — it doesn't track quoting or
-// heredocs, so a function-like line inside a heredoc body would be
-// (mis)detected the same as a real one.
+// top-level statements, and anything else before the first function.
+// A function's card ends at its closing '}' — an unindented line
+// starting with '}', or the definition line itself for a one-liner —
+// and the blank lines after it; top-level code between there and the
+// next function (or the end of the file) is a "top-level" card of its
+// own, rather than part of the function above it. When no closing brace
+// is found that way (an indented '}'), the function's card runs to the
+// next function, as before. If the source has no top-level function
+// definitions at all, it becomes one "preamble" card covering the whole
+// file, the same fallback shape as MarkdownSegmenter/GoSegmenter.
+// Heredoc bodies (see BashHeredocs) are skipped: a function-like or
+// '}' line inside one isn't taken for code. This is otherwise a "good
+// enough" structural heuristic, not a real shell grammar — it doesn't
+// track quoting.
 type BashSegmenter struct{}
 
 // bashFuncRe matches an unindented Bash function definition line whose
@@ -55,13 +62,30 @@ func (BashSegmenter) Segment(src []byte) []Card {
 		spanStart int // includes an attached leading '#' comment block, if any
 		declStart int // the def line itself, for Title
 		name      string
+		end       int // just past its closing '}' line, or -1 if not found
 	}
 	var fns []fn
+	heredocs := BashHeredocs(src)
+	inHeredoc := func(pos int) bool {
+		for _, h := range heredocs {
+			if pos >= h[0] && pos < h[1] {
+				return true
+			}
+		}
+		return false
+	}
 
 	pos := 0
 	for pos < len(src) {
 		lineStart := pos
 		line, next := bashLine(src, pos)
+		if inHeredoc(lineStart) {
+			pos = next
+			continue
+		}
+		if n := len(fns); n > 0 && fns[n-1].end < 0 && lineStart > fns[n-1].declStart && len(line) > 0 && line[0] == '}' {
+			fns[n-1].end = next
+		}
 
 		name := ""
 		if m := bashFuncRe.FindSubmatch(line); m != nil {
@@ -72,7 +96,11 @@ func (BashSegmenter) Segment(src []byte) []Card {
 			}
 		}
 		if name != "" {
-			fns = append(fns, fn{spanStart: bashAttachedCommentStart(src, lineStart), declStart: lineStart, name: name})
+			f := fn{spanStart: bashAttachedCommentStart(src, lineStart), declStart: lineStart, name: name, end: -1}
+			if bashOneLiner(line) {
+				f.end = next
+			}
+			fns = append(fns, f)
 		}
 		pos = next
 	}
@@ -94,9 +122,107 @@ func (BashSegmenter) Segment(src []byte) []Card {
 		if i+1 < len(fns) {
 			end = fns[i+1].spanStart
 		}
-		cards = append(cards, Card{Title: firstLine(src[f.declStart:]), Span: [2]int{f.spanStart, end}, Kind: "func", Name: f.name})
+		top := end // where the top-level code after this function starts
+		if f.end >= 0 && f.end <= end {
+			top = f.end
+			for top < end {
+				line, next := bashLine(src, top)
+				if len(bytes.TrimSpace(line)) > 0 {
+					break
+				}
+				top = next // blank lines stay with the function
+			}
+		}
+		cards = append(cards, Card{Title: firstLine(src[f.declStart:]), Span: [2]int{f.spanStart, top}, Kind: "func", Name: f.name})
+		if top < end {
+			cards = append(cards, Card{Title: firstLine(src[top:]), Span: [2]int{top, end}, Kind: "top-level"})
+		}
 	}
 	return cards
+}
+
+// bashOneLiner reports whether a function definition line also closes
+// the function — `f() { echo hi; }` — its braces balancing, outside
+// quotes, ignoring a trailing comment.
+func bashOneLiner(line []byte) bool {
+	depth, quote := 0, byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == '\\' && quote == '"' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+			return depth == 0 && i > 0
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bashHeredocRe finds a heredoc's start: << (not <<<), an optional '-'
+// (leading tabs allowed before the terminator), and the terminating
+// word, bare or quoted.
+var bashHeredocRe = regexp.MustCompile(`(^|[^<])<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_]*))`)
+
+// BashHeredocs returns the byte ranges of src's heredoc bodies, each
+// from the line after its << to the end of its terminator line (or of
+// the file, if the terminator never comes). Several heredocs started on
+// one line follow one another, as in the shell. A << inside $(( )) or
+// (( )) arithmetic, a shift, isn't one; a << inside a quoted string or
+// a comment is (mis)taken for one, as this doesn't track quoting.
+func BashHeredocs(src []byte) [][2]int {
+	var out [][2]int
+	pos := 0
+	for pos < len(src) {
+		line, next := bashLine(src, pos)
+		pos = next
+		type pending struct {
+			word string
+			tabs bool
+		}
+		var queue []pending
+		for _, m := range bashHeredocRe.FindAllSubmatchIndex(line, -1) {
+			before := line[:m[3]] // up to the "<<"
+			if bytes.Count(before, []byte("((")) > bytes.Count(before, []byte("))")) {
+				continue // arithmetic shift
+			}
+			word := ""
+			for _, g := range []int{3, 4, 5} {
+				if m[2*g] >= 0 {
+					word = string(line[m[2*g]:m[2*g+1]])
+				}
+			}
+			queue = append(queue, pending{word: word, tabs: m[4] < m[5]})
+		}
+		for _, h := range queue {
+			start := pos
+			for pos < len(src) {
+				body, after := bashLine(src, pos)
+				pos = after
+				term := bytes.TrimRight(body, "\r")
+				if h.tabs {
+					term = bytes.TrimLeft(term, "\t")
+				}
+				if string(term) == h.word {
+					break
+				}
+			}
+			out = append(out, [2]int{start, pos})
+		}
+	}
+	return out
 }
 
 // bashLine returns the line starting at pos (excluding its trailing

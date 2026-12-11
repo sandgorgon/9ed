@@ -108,7 +108,7 @@ func TestCtrlLRefusedWithUnsavedEdits(t *testing.T) {
 func TestNewFileCreatedElsewhere(t *testing.T) {
 	t.Setenv(nsSockEnv, "")
 	path := filepath.Join(t.TempDir(), "new.md")
-	m := newModel(path, nil, segmenterFor(path), nil, nil, nil)
+	m := newModel(path, nil, segmenterFor(path, nil), nil, nil, nil)
 	m.disk = statDisk(m.loc)
 	changeOnDisk(t, path, "# made elsewhere\n")
 	m = press(t, m, ctrlS)

@@ -148,7 +148,7 @@ func TestNamespaceFileSavesThroughNamespace(t *testing.T) {
 	if err != nil || !loc.ns {
 		t.Fatalf("readTarget(/p/x.md) = %q, %v at %+v", src, err, loc)
 	}
-	seg := segmenterFor(loc.path)
+	seg := segmenterFor(loc.path, nil)
 	m := newModel(loc.String(), src, seg, seg.Segment(src), nil, nil)
 	m.loc = loc
 	m.setEdited(0, "# new\n")

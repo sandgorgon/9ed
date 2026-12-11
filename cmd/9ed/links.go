@@ -372,7 +372,7 @@ func (m *model) followFileLink(l deck.Link, allowHandoff bool) tui.Cmd {
 		m.linkStatus = err.Error()
 		return nil
 	}
-	seg := segmenterFor(loc.path)
+	seg := segmenterFor(loc.path, src)
 	cards := seg.Segment(src)
 	card := 0
 	if l.Anchor != "" {
@@ -475,7 +475,7 @@ func (m *model) goBack() {
 		return
 	}
 	m.backStack = m.backStack[:len(m.backStack)-1]
-	seg := segmenterFor(f.loc.path)
+	seg := segmenterFor(f.loc.path, src)
 	cards := seg.Segment(src)
 	m.openFile(f.loc, src, seg, cards)
 	m.cursor = min(f.cursor, max(len(cards)-1, 0))

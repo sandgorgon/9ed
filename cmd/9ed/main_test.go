@@ -12,14 +12,14 @@ import (
 )
 
 func TestSegmenterForUnknownExtension(t *testing.T) {
-	if _, ok := segmenterFor("notes.xyz").(deck.PlainSegmenter); !ok {
-		t.Errorf("segmenterFor(%q) = %T, want deck.PlainSegmenter", "notes.xyz", segmenterFor("notes.xyz"))
+	if _, ok := segmenterFor("notes.xyz", nil).(deck.PlainSegmenter); !ok {
+		t.Errorf("segmenterFor(%q, nil) = %T, want deck.PlainSegmenter", "notes.xyz", segmenterFor("notes.xyz", nil))
 	}
-	if _, ok := segmenterFor("main.go").(deck.GoSegmenter); !ok {
-		t.Error("segmenterFor(\"main.go\") should still return GoSegmenter, not the fallback")
+	if _, ok := segmenterFor("main.go", nil).(deck.GoSegmenter); !ok {
+		t.Error("segmenterFor(\"main.go\", nil) should still return GoSegmenter, not the fallback")
 	}
-	if _, ok := segmenterFor("config.ky").(deck.KyuSegmenter); !ok {
-		t.Errorf("segmenterFor(%q) = %T, want deck.KyuSegmenter", "config.ky", segmenterFor("config.ky"))
+	if _, ok := segmenterFor("config.ky", nil).(deck.KyuSegmenter); !ok {
+		t.Errorf("segmenterFor(%q, nil) = %T, want deck.KyuSegmenter", "config.ky", segmenterFor("config.ky", nil))
 	}
 }
 

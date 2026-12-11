@@ -184,7 +184,7 @@ func openTestModel(t *testing.T, dir, rel string) *model {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seg := segmenterFor(path)
+	seg := segmenterFor(path, nil)
 	m := newModel(path, src, seg, seg.Segment(src), nil, nil)
 	m.cursor = 1
 	return m
@@ -619,7 +619,7 @@ func TestHandoffUnderNS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		seg := segmenterFor(loc.path)
+		seg := segmenterFor(loc.path, nil)
 		m := newModel(loc.String(), src, seg, seg.Segment(src), nil, nil)
 		m.cursor = 1
 		m.Update(startLinkPickerMsg{})
