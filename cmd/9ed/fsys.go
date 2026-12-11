@@ -394,11 +394,7 @@ func (n *nsFS) WriteFile(path string, data []byte) error {
 			dirFid.Remove()
 			return err
 		}
-		if err := dirFid.WStat(p9.Stat{
-			Mode:   p9.Mode(^uint32(0)), // don't touch
-			Length: ^uint64(0),          // don't touch
-			Name:   name,
-		}); err != nil {
+		if err := dirFid.WStat(renameStat(name)); err != nil {
 			dirFid.Remove()
 			return err
 		}
@@ -408,6 +404,23 @@ func (n *nsFS) WriteFile(path string, data []byte) error {
 		return fmt.Errorf("namespace: %s: %w", path, err)
 	}
 	return nil
+}
+
+// renameStat is a wstat that renames a file to name and changes
+// nothing else: every other field holds 9P's "don't touch" value (all
+// ones for numbers, empty for strings). A zero is not "don't touch": a
+// server sets a zero Mtime or Atime as the time 1970-01-01.
+func renameStat(name string) p9.Stat {
+	return p9.Stat{
+		Type:   ^uint16(0),
+		Dev:    ^uint32(0),
+		Qid:    p9.Qid{Type: ^p9.QidType(0), Version: ^uint32(0), Path: ^uint64(0)},
+		Mode:   p9.Mode(^uint32(0)),
+		Atime:  ^uint32(0),
+		Mtime:  ^uint32(0),
+		Length: ^uint64(0),
+		Name:   name,
+	}
 }
 
 func (n *nsFS) Remove(path string) error {
