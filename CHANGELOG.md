@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.18.2 - 2026-12-10
+
+- **Fixed: a file in a 9sh namespace that 9ed couldn't reach was taken
+  for one that was gone.** Every failure to find a file through the
+  namespace counted as "does not exist", so a permission error (from
+  9ramfs with `-perm`, or an unreadable directory under a bind) made
+  a save think the file had been deleted, and deleting a file's `.9an`
+  notes after its last note was removed reported success without
+  deleting them.
+  9ed now talks to the namespace with 9P2000.u, whose errors say what
+  went wrong, and reports anything other than a missing file as the
+  error it is. This needs 9sh v0.24.0 or later; with an older 9sh, 9ed
+  falls back to plain 9P2000 and behaves as before.
+- Requires 9p v0.12.2, which reports why a lookup deep in a path
+  failed instead of always "not found".
+
 ## 0.18.1 - 2026-12-10
 
 - **Fixed: saving through a 9sh namespace dated the file 1970.** A
