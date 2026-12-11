@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.19.0 - 2026-12-11
+
+- **9ed owns all of its colors.** It used to leave plain text and the
+  background to the terminal and color only syntax and its own panels,
+  which could make text vanish: in a light terminal that doesn't set
+  `$COLORFGBG`, 9ed picked its dark theme, and the current card's dark
+  shade sat under the terminal's dark text (prose in a Markdown file
+  disappeared). Now its light and dark themes set the text and
+  background colors too, and every cell on screen uses them, so 9ed
+  looks the same in any terminal. The light theme's background is
+  white. `t` still switches themes.
+- The current card's shade is a little softer, so every color of the
+  theme stays at 4:1 contrast or better on it, checked by a test that
+  renders a real file in both themes.
+- Requires tui v0.20.0.
+
 ## 0.18.4 - 2026-12-11
 
 - **Nav mode's document view has no header rows.** Each card is marked

@@ -369,14 +369,15 @@ func (m *model) docBracketStyle(i int, bg cell.Style) cell.Style {
 	return st
 }
 
-// currentCardBg is the background of the current card's rows, the only
-// card with one: a slight lift from the terminal's own background, in
-// the direction the theme's appearance says that background goes.
+// currentCardBg is the current card's shade, the one card with its own
+// background: a slight step from the theme's background (see themeFor),
+// as strong as it can be with every color of the theme still at 4:1
+// contrast on it (see TestEveryColorIsTheThemes).
 func currentCardBg(theme style.Theme) cell.Color {
 	if theme.Appearance == style.Light {
-		return cell.RGBColor(232, 234, 238)
+		return cell.RGBColor(245, 246, 248)
 	}
-	return cell.RGBColor(44, 49, 58)
+	return cell.RGBColor(38, 42, 50)
 }
 
 // docHints are the runs right-aligned on card i's first row: the
@@ -463,7 +464,7 @@ func (m *model) docBodyRow(l docLayout, k int, body []rune, spans []widget.Style
 		st := bg
 		if si < len(spans) && idx >= spans[si].Start {
 			st = spans[si].Style
-			if current && st.Bg == m.theme.Background {
+			if current && (st.Bg.Kind == cell.ColorKindDefault || st.Bg == m.theme.Background) {
 				st.Bg = bg.Bg // a highlight keeps the card's background
 			}
 		}
