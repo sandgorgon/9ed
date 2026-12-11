@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.1 - 2026-12-10
+
+- **Fixed: saving through a 9sh namespace dated the file 1970.** A
+  save renames a temp file over the original, and that rename also
+  set the file's times to zero, so a server that keeps times (such as
+  9ramfs) showed the saved file as last changed on 1970-01-01. The
+  rename now changes only the name. Files on disk were not affected.
+  This was in every version that saves through the namespace.
+
 ## 0.18.0 - 2026-12-05
 
 - **Cut and paste in Edit mode can be undone.** Each is one `Ctrl+Z`
