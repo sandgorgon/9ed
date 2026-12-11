@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.18.3 - 2026-12-11
+
+- Requires 9sh v0.25.0, 9p v0.12.3 and tui v0.19.1. kyu files with
+  9sh v0.25.0's new `??` and `_` split into cards and highlight like
+  any other kyu.
+- Added CONTRIBUTING.md; the README points new users at the tour and
+  describes the rest of the 9 family.
+
 ## 0.18.2 - 2026-12-10
 
 - **Fixed: a file in a 9sh namespace that 9ed couldn't reach was taken
